@@ -1,0 +1,13 @@
+{
+  "appId": "com.faris.galleryframe",
+  "appName": "Gallery Frame",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0b0d12"
+  }
+}

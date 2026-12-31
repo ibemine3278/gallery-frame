@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+
+<head>
+  <script>
+    try {
+      var savedTheme = localStorage.getItem('gf-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.dataset.theme = savedTheme;
+    } catch (e) {}
+  </script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Frame" />
+  <title>Gallery Frame</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon-192.png" type="image/png" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="css/styles.css?v=2" />
+</head>
+
+<body>
+  <!-- Hidden File & Folder Inputs (Triggered from Settings) -->
+  <input type="file" id="filePickerInput" accept="image/*,video/*,.mkv,.avi,.mov,.mp4,.webm,.3gp" multiple hidden />
+  <input type="file" id="dirPickerInput" webkitdirectory directory multiple hidden />
+
+  <!-- ====================================================================
+       iOS Progressive Blur Top Header (Blur at top -> Transparent below)
+       Left: Active Tab Title (or Back + Folder Name)
+       Right: Three-dots Menu (Search & Settings) + Avatar
+       ==================================================================== -->
+  <header class="ios-header" id="iosHeader">
+    <div class="ios-header-blur" aria-hidden="true"></div>
+    <div class="ios-header-inner">
+      <div class="ios-header-left">
+        <button type="button" class="ios-back-btn" id="btnHeaderBack" hidden>
+          <i data-icon="chevronLeft" data-icon-size="20"></i>
+          <span id="headerBackLabel">Kembali</span>
+        </button>
+        <h1 class="ios-large-title" id="headerTitle">Foto</h1>
+      </div>
+
+      <div class="ios-header-right">
+        <button type="button" class="ios-pill-action" id="btnHeaderSelectToggle" hidden>Pilih</button>
+        <button type="button" class="ios-circle-btn" id="btnHeaderMore" aria-label="Menu" aria-expanded="false">
+          <i data-icon="more" data-icon-size="19"></i>
+        </button>
+        <button type="button" class="ios-avatar-btn" id="btnHeaderAvatar" aria-label="Profil">
+          <i data-icon="avatar" data-icon-size="18"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- iOS Frosted Popover Menu from Three-Dots -->
+    <div class="ios-popover" id="headerPopover" hidden>
+      <button type="button" class="ios-popover-item" id="menuOpenSearch">
+        <span>Pencarian</span>
+        <i data-icon="search" data-icon-size="17"></i>
+      </button>
+      <div class="ios-popover-sep"></div>
+      <button type="button" class="ios-popover-item" id="menuNewAlbum" hidden>
+        <span>Album Baru</span>
+        <i data-icon="folderPlus" data-icon-size="17"></i>
+      </button>
+      <div class="ios-popover-sep" id="menuNewAlbumSep" hidden></div>
+      <button type="button" class="ios-popover-item" id="menuOpenSettings">
+        <span>Pengaturan</span>
+        <i data-icon="settings" data-icon-size="17"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- ====================================================================
+       Main Page Content (Scrolls seamlessly under progressive blur header)
+       ==================================================================== -->
+  <main class="ios-main">
+    <!-- TAB 1: FOTO -->
+    <section id="view-photos" class="ios-view">
+      <div id="photosTimelineContainer"></div>
+    </section>
+
+    <!-- TAB 2: KOLEKSI -->
+    <section id="view-collections" class="ios-view" hidden>
+      <div id="collectionsHomeView">
+        <div class="ios-section-head">
+          <h2>Koleksi Pintar</h2>
+        </div>
+        <div class="ios-smart-list" id="smartCollectionsGrid"></div>
+
+        <div class="ios-section-head">
+          <h2>Album</h2>
+          <button type="button" class="ios-text-btn" id="btnToggleHiddenAlbums" hidden>Tersembunyi</button>
+        </div>
+        <div class="ios-albums-grid" id="albumsGrid"></div>
+      </div>
+
+      <!-- Sub-view when opening an Album / Smart Collection / Photo Map -->
+      <div id="collectionDetailView" hidden>
+        <div id="collectionContextBar" class="ios-context-bar" hidden></div>
+        <div id="collectionMapWrap" hidden>
+          <div id="collectionPhotoMap" class="ios-map-frame"></div>
+        </div>
+        <div id="collectionDetailGrid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: KREATIF (Folder-First -> Normal View -> Long-Press Select / Edit EXIF) -->
+    <section id="view-creative" class="ios-view" hidden>
+      <!-- Step 1: All Folders Grid -->
+      <div id="creativeFoldersView">
+        <div class="ios-section-sub">
+          Pilih folder untuk melihat foto. Ketuk foto untuk melihat penuh, atau tahan foto agak lama untuk memilih banyak sekaligus.
+        </div>
+        <div class="ios-albums-grid" id="creativeAlbumsGrid"></div>
+      </div>
+
+      <!-- Step 2: Inside a Chosen Creative Folder -->
+      <div id="creativePhotosView" hidden>
+        <div id="creativeGridContainer"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ====================================================================
+       Single Floating Translucent iOS Liquid Glass Tab Pill
+       (Icon on TOP, Text BELOW — No solid background, No overflow)
+       ==================================================================== -->
+  <nav class="ios-bottom-dock" id="bottomNavDock" aria-label="Navigasi Utama">
+    <div class="ios-tab-pill" id="mainTabPill">
+      <button type="button" class="ios-tab-item active" data-nav="photos">
+        <span class="ios-tab-icon" data-icon="photos" data-icon-size="21"></span>
+        <span class="ios-tab-label">Foto</span>
+      </button>
+      <button type="button" class="ios-tab-item" data-nav="collections">
+        <span class="ios-tab-icon" data-icon="collections" data-icon-size="21"></span>
+        <span class="ios-tab-label">Koleksi</span>
+      </button>
+      <button type="button" class="ios-tab-item" data-nav="creative">
+        <span class="ios-tab-icon" data-icon="creative" data-icon-size="21"></span>
+        <span class="ios-tab-label">Kreatif</span>
+      </button>
+    </div>
+
+    <!-- Swaps in cleanly when Multi-Select Mode is active in Kreatif (Zero overlap!) -->
+    <div class="ios-select-pill" id="multiSelectPill" hidden>
+      <button type="button" class="ios-sel-btn" id="btnSelectCancel">Batal</button>
+      <button type="button" class="ios-sel-btn" id="btnSelectAll">Pilih Semua</button>
+      <button type="button" class="ios-sel-primary" id="btnOpenExifStudio">
+        <span>Edit EXIF</span>
+        <b id="selectCountBadge">0</b>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ====================================================================
+       PENGATURAN SHEET (Default Folder Sources for Tab Foto, Connect Folder, Theme, Grid)
+       ==================================================================== -->
+  <div class="ios-sheet-backdrop" id="settingsSheet" hidden>
+    <div class="ios-sheet">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <span class="ios-sheet-spacer"></span>
+        <strong>Pengaturan</strong>
+        <button type="button" class="ios-done-btn" id="btnCloseSettings">Selesai</button>
+      </div>
+      <div class="ios-sheet-content">
+        <!-- Group 1: Media & Perangkat -->
+        <div class="ios-group-label">SUMBER MEDIA PERANGKAT</div>
+        <div class="ios-group-card">
+          <button type="button" class="ios-row-btn" id="btnConnectFolder">
+            <div class="ios-row-copy">
+              <strong id="connectFolderTitle">Hubungkan Folder Perangkat</strong>
+              <small id="connectFolderDesc">Baca foto &amp; video langsung dari folder penyimpanan</small>
+            </div>
+            <i data-icon="folderPlus" data-icon-size="19"></i>
+          </button>
+          <button type="button" class="ios-row-btn" id="btnImportFiles">
+            <div class="ios-row-copy">
+              <strong>Impor File Foto / Video</strong>
+              <small>Tambahkan file satuan ke dalam pustaka</small>
+            </div>
+            <i data-icon="plus" data-icon-size="19"></i>
+          </button>
+          <button type="button" class="ios-row-btn" id="btnLoadSamples">
+            <div class="ios-row-copy">
+              <strong>Muat Media Contoh</strong>
+              <small>Foto contoh ber-EXIF, Peta GPS, Ultra HDR &amp; Video</small>
+            </div>
+            <i data-icon="sparkles" data-icon-size="18"></i>
+          </button>
+        </div>
+
+        <!-- Group 2: Default Folder Sources for Tab Foto -->
+        <div class="ios-group-head-row">
+          <span class="ios-group-label">FOLDER YANG DITAMPILKAN DI TAB FOTO</span>
+          <div class="ios-mini-links">
+            <button type="button" id="btnSourceCameraOnly">Kamera</button>
+            <span>·</span>
+            <button type="button" id="btnSourceAll">Semua</button>
+          </div>
+        </div>
+        <div class="ios-group-card" id="folderSourceList"></div>
+        <div class="ios-group-foot">
+          Centang folder mana saja yang ingin dimunculkan pada tab <b>Foto</b> utama.
+        </div>
+
+        <!-- Group 3: Tampilan -->
+        <div class="ios-group-label">TAMPILAN</div>
+        <div class="ios-group-card">
+          <div class="ios-row-static">
+            <span>Mode Gelap (Dark Mode)</span>
+            <input type="checkbox" class="ios-switch" id="switchDarkMode" />
+          </div>
+          <div class="ios-row-static">
+            <span>Grid Foto Rapat</span>
+            <input type="checkbox" class="ios-switch" id="switchDenseGrid" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       PENCARIAN SHEET (Triggered from Top-Right Three-Dots Menu)
+       ==================================================================== -->
+  <div class="ios-sheet-backdrop" id="searchSheet" hidden>
+    <div class="ios-sheet">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <span class="ios-sheet-spacer"></span>
+        <strong>Pencarian</strong>
+        <button type="button" class="ios-done-btn" id="btnCloseSearch">Selesai</button>
+      </div>
+      <div class="ios-sheet-content">
+        <div class="ios-search-field">
+          <i data-icon="search" data-icon-size="16"></i>
+          <input type="search" id="searchInput" placeholder="Foto, album, bulan, kamera (iPhone, Sony)…" autocomplete="off" />
+        </div>
+        <div class="ios-chip-row" id="searchQuickChips">
+          <button type="button" class="ios-chip" data-sfilter="fav">Favorit</button>
+          <button type="button" class="ios-chip" data-sfilter="video">Video</button>
+          <button type="button" class="ios-chip" data-sfilter="gps">Lokasi GPS</button>
+          <button type="button" class="ios-chip" data-sfilter="hdr">Ultra HDR</button>
+        </div>
+        <div id="searchResultsContainer"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       ALBUM MANAGE SHEET & COVER PICKER
+       ==================================================================== -->
+  <div class="ios-sheet-backdrop" id="albumManageSheet" hidden>
+    <div class="ios-sheet ios-sheet-auto">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <span class="ios-sheet-spacer"></span>
+        <strong id="albumManageTitle">Kelola Album</strong>
+        <button type="button" class="ios-done-btn" id="btnCloseAlbumManage">Tutup</button>
+      </div>
+      <div class="ios-sheet-content">
+        <div class="ios-group-card" id="albumManageActions"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="ios-sheet-backdrop" id="coverPickerSheet" hidden>
+    <div class="ios-sheet">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <span class="ios-sheet-spacer"></span>
+        <strong id="coverPickerTitle">Pilih Sampul</strong>
+        <button type="button" class="ios-done-btn" id="btnCloseCoverPicker">Batal</button>
+      </div>
+      <div class="ios-sheet-content">
+        <div id="coverPickerGrid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       CLEAN iOS FULLSCREEN MEDIA VIEWER + VIDEO PLAYER + SLIDE-UP EXIF
+       (Zero overlapping buttons: clean top bar + clean bottom toolbar)
+       ==================================================================== -->
+  <div class="ios-viewer" id="viewerModal" hidden>
+    <!-- Top Bar: Back | Centered Date & Folder | Edit EXIF (single photo) -->
+    <div class="ios-viewer-top">
+      <button type="button" class="ios-vcircle-btn" id="btnViewerClose" aria-label="Kembali">
+        <i data-icon="chevronLeft" data-icon-size="21"></i>
+      </button>
+      <div class="ios-viewer-meta">
+        <strong id="viewerTitleDate">Hari Ini</strong>
+        <span id="viewerSubFolder">Camera</span>
+      </div>
+      <div class="ios-viewer-top-right">
+        <button type="button" class="ios-vpill-btn" id="btnViewerEditExif">Edit EXIF</button>
+      </div>
+    </div>
+
+    <!-- Center Media Stage -->
+    <div class="ios-viewer-stage" id="viewerStage">
+      <button type="button" class="ios-varrow prev" id="btnViewerPrev" aria-label="Sebelumnya">
+        <i data-icon="chevronLeft" data-icon-size="20"></i>
+      </button>
+
+      <div class="ios-viewer-canvas">
+        <img id="viewerImg" class="ios-viewer-img" alt="" hidden />
+        <video id="viewerVideo" class="ios-viewer-video" playsinline preload="metadata" hidden></video>
+      </div>
+
+      <button type="button" class="ios-varrow next" id="btnViewerNext" aria-label="Berikutnya">
+        <i data-icon="chevronRight" data-icon-size="20"></i>
+      </button>
+    </div>
+
+    <!-- Video Scrubber Bar (Shown only for videos, neatly above bottom toolbar) -->
+    <div class="ios-video-bar" id="videoControls" hidden>
+      <button type="button" class="ios-vid-btn" id="btnVidPlay" aria-label="Putar/Jeda">
+        <i data-icon="playFill" data-icon-size="16"></i>
+      </button>
+      <span class="ios-vid-time" id="vidCurrentTime">0:00</span>
+      <input type="range" id="vidScrubber" min="0" max="100" step="0.1" value="0" />
+      <span class="ios-vid-time" id="vidDuration">0:00</span>
+      <button type="button" class="ios-vid-btn" id="btnVidMute" aria-label="Suara">
+        <i data-icon="volumeOn" data-icon-size="16"></i>
+      </button>
+      <button type="button" class="ios-vid-text" id="btnVidSpeed">1x</button>
+      <button type="button" class="ios-vid-btn" id="btnVidExternal" title="Buka di Pemutar Lain">
+        <i data-icon="externalPlay" data-icon-size="15"></i>
+      </button>
+    </div>
+
+    <!-- Clean iOS Bottom Toolbar: Share | Favorite | Info (Slide-Up EXIF) | Set Cover | Delete -->
+    <div class="ios-viewer-bottom">
+      <button type="button" class="ios-vtool-btn" id="btnViewerDownload" title="Simpan / Bagikan">
+        <i data-icon="share" data-icon-size="20"></i>
+      </button>
+      <button type="button" class="ios-vtool-btn" id="btnViewerFav" title="Favorit">
+        <i data-icon="heart" data-icon-size="20"></i>
+      </button>
+      <button type="button" class="ios-vtool-btn" id="btnViewerInfo" title="Info Metadata EXIF &amp; Peta">
+        <i data-icon="info" data-icon-size="20"></i>
+      </button>
+      <button type="button" class="ios-vtool-btn" id="btnViewerSetCover" title="Jadikan Sampul Album">
+        <i data-icon="cover" data-icon-size="20"></i>
+      </button>
+      <button type="button" class="ios-vtool-btn danger" id="btnViewerDelete" title="Hapus">
+        <i data-icon="trash" data-icon-size="20"></i>
+      </button>
+    </div>
+
+    <!-- Slide-Up EXIF Reader Sheet (Appears on Swipe-Up or tapping Info (i)) -->
+    <div class="ios-exif-sheet" id="viewerExifSheet" hidden>
+      <div class="ios-exif-card">
+        <div class="ios-sheet-grabber"></div>
+        <div class="ios-exif-head">
+          <div class="ios-exif-title-wrap">
+            <strong id="readerCameraTitle">Informasi Foto</strong>
+            <span id="readerFileNameSub">IMG_0001.jpg</span>
+          </div>
+          <button type="button" class="ios-done-btn" id="btnCloseExifReader">Tutup</button>
+        </div>
+
+        <div class="ios-exif-lens-row">
+          <span id="readerLensSub">—</span>
+          <div class="ios-exif-badges" id="readerBadges"></div>
+        </div>
+
+        <div class="ios-exif-strip" id="readerBentoGrid"></div>
+
+        <div class="ios-exif-caption" id="readerCaptionBox" hidden></div>
+
+        <div class="ios-minimap-wrap" id="readerMapCard" hidden>
+          <div id="viewerMiniMap" class="ios-minimap-canvas"></div>
+          <div class="ios-minimap-bar">
+            <code id="readerCoordsText">0.0000, 0.0000</code>
+            <button type="button" class="ios-text-btn" id="btnCopyCoords">Salin</button>
+          </div>
+        </div>
+
+        <div class="ios-nomap-row" id="readerNoMapBox">
+          <span>Tidak ada data lokasi GPS</span>
+          <button type="button" class="ios-text-btn" id="btnReaderAddGps">Tambah Lokasi</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       CREATIVE EXIF STUDIO SHEET (Clean iOS Grouped Cards — Zero Overlap)
+       ==================================================================== -->
+  <div class="ios-sheet-backdrop" id="exifStudioSheet" hidden>
+    <div class="ios-sheet">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <button type="button" class="ios-text-btn" id="btnCloseStudio">Batal</button>
+        <strong id="studioHeaderTitle">Edit EXIF</strong>
+        <button type="button" class="ios-done-btn" id="btnStudioSaveTop">Simpan</button>
+      </div>
+
+      <div class="ios-sheet-content">
+        <div class="ios-studio-summary" id="studioBatchSub">1 foto dipilih</div>
+
+        <!-- Module Toggle Chips -->
+        <div class="ios-group-label">BAGIAN YANG DIUBAH</div>
+        <div class="ios-chip-row" id="studioModStrip">
+          <button type="button" class="ios-chip active" data-smod="camera">Kamera &amp; Lensa</button>
+          <button type="button" class="ios-chip" data-smod="location">Lokasi GPS</button>
+          <button type="button" class="ios-chip" data-smod="time">Tanggal &amp; Waktu</button>
+          <button type="button" class="ios-chip" data-smod="hdr">Ultra HDR</button>
+          <button type="button" class="ios-chip" data-smod="rename">Ganti Nama</button>
+          <button type="button" class="ios-chip active" data-smod="ai">Hapus Data AI</button>
+          <button type="button" class="ios-chip" data-smod="convert">PNG ke JPEG</button>
+        </div>
+
+        <!-- Card 1: Camera & Lens -->
+        <div id="studioCard-camera">
+          <div class="ios-group-head-row">
+            <span class="ios-group-label">PROFIL KAMERA</span>
+            <button type="button" class="ios-text-btn" id="btnStudioReroll">Acak Nilai</button>
+          </div>
+          <div class="ios-group-card">
+            <button type="button" class="ios-row-btn" id="btnOpenDeviceCatalog">
+              <div class="ios-row-copy">
+                <strong id="studioTplName">Pilih Template Perangkat…</strong>
+                <small id="studioTplSub">127+ katalog iPhone, Samsung, Pixel, Sony, Canon, Fujifilm</small>
+              </div>
+              <i data-icon="chevronRight" data-icon-size="18"></i>
+            </button>
+            <div class="ios-row-static">
+              <span>Mode Nilai Eksposur</span>
+              <select id="studioPresetSelect" class="ios-inline-select">
+                <option value="random" selected>Acak Realistis</option>
+                <option value="fixed">Nilai Tetap</option>
+              </select>
+            </div>
+            <label class="ios-input-row">
+              <span>Merek</span>
+              <input id="stMake" placeholder="Apple" />
+            </label>
+            <label class="ios-input-row">
+              <span>Model</span>
+              <input id="stModel" placeholder="iPhone 17 Pro" />
+            </label>
+            <label class="ios-input-row">
+              <span>Lensa</span>
+              <input id="stLens" placeholder="24mm f/1.78" />
+            </label>
+            <label class="ios-input-row">
+              <span>Aperture (ƒ/)</span>
+              <input id="stAperture" inputmode="decimal" placeholder="1.78" />
+            </label>
+            <label class="ios-input-row">
+              <span>Shutter</span>
+              <input id="stShutter" placeholder="1/250" />
+            </label>
+            <label class="ios-input-row">
+              <span>ISO</span>
+              <input id="stIso" inputmode="numeric" placeholder="100" />
+            </label>
+            <label class="ios-input-row">
+              <span>Focal (mm)</span>
+              <input id="stFocal" inputmode="decimal" placeholder="6.77" />
+            </label>
+            <div class="ios-row-static">
+              <span>Flash</span>
+              <select id="stFlash" class="ios-inline-select">
+                <option value="">Pertahankan</option>
+                <option value="not-fired" selected>Mati</option>
+                <option value="fired">Menyala</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: GPS Location -->
+        <div id="studioCard-location" hidden>
+          <div class="ios-group-head-row">
+            <span class="ios-group-label">LOKASI PETA GPS</span>
+            <button type="button" class="ios-text-btn danger" id="btnStudioClearGps">Hapus GPS</button>
+          </div>
+          <div class="ios-group-card" style="padding:12px;">
+            <div class="ios-inline-bar">
+              <input id="stPlaceSearch" class="ios-box-input" placeholder="Cari kota atau tempat…" />
+              <button type="button" class="ios-small-btn primary" id="btnStudioSearchPlace">Cari</button>
+            </div>
+            <div class="ios-inline-bar" style="margin-top:8px;">
+              <input id="stCoordPaste" class="ios-box-input" placeholder="Tempel link Google Maps / koordinat…" />
+              <button type="button" class="ios-small-btn" id="btnStudioDetectCoord">Baca</button>
+            </div>
+            <div id="studioMap" class="ios-studio-map"></div>
+            <div class="ios-coord-pair">
+              <label><span>Latitude</span><input id="stLat" inputmode="decimal" placeholder="-6.2088" /></label>
+              <label><span>Longitude</span><input id="stLon" inputmode="decimal" placeholder="106.8456" /></label>
+            </div>
+            <div class="ios-group-foot" id="stLocStatus" style="padding:6px 2px 0;">Ketuk peta untuk menaruh pin GPS.</div>
+          </div>
+        </div>
+
+        <!-- Card 3: Date & Time -->
+        <div id="studioCard-time" hidden>
+          <div class="ios-group-head-row">
+            <span class="ios-group-label">TANGGAL &amp; WAKTU</span>
+            <button type="button" class="ios-text-btn" id="btnStudioTimeNow">Sekarang</button>
+          </div>
+          <div class="ios-group-card">
+            <label class="ios-input-row">
+              <span>Tanggal</span>
+              <input type="date" id="stDate" />
+            </label>
+            <label class="ios-input-row">
+              <span>Waktu</span>
+              <input type="time" step="1" id="stTime" />
+            </label>
+            <label class="ios-input-row">
+              <span>Keterangan</span>
+              <input id="stCaption" placeholder="Catatan foto (opsional)" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Card 4: Ultra HDR -->
+        <div id="studioCard-hdr" hidden>
+          <div class="ios-group-label">ULTRA HDR</div>
+          <div class="ios-group-card">
+            <div class="ios-row-static">
+              <span>Mode HDR</span>
+              <select id="stHdrMode" class="ios-inline-select">
+                <option value="add" selected>Tambahkan Ultra HDR</option>
+                <option value="remove">Hapus Ultra HDR</option>
+              </select>
+            </div>
+            <div class="ios-row-static">
+              <span>Intensitas</span>
+              <select id="stHdrStrength" class="ios-inline-select">
+                <option value="0.5">Halus</option>
+                <option value="1" selected>Normal</option>
+                <option value="1.6">Kuat</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 5: Batch Rename -->
+        <div id="studioCard-rename" hidden>
+          <div class="ios-group-head-row">
+            <span class="ios-group-label">PENAMAAN URUT</span>
+            <button type="button" class="ios-text-btn" id="btnStudioRandomSeq">Acak Nomor</button>
+          </div>
+          <div class="ios-group-card">
+            <label class="ios-input-row">
+              <span>Awalan</span>
+              <input id="stPrefix" value="IMG_" />
+            </label>
+            <label class="ios-input-row">
+              <span>Nomor Awal</span>
+              <input type="number" id="stStartNum" value="1042" min="0" />
+            </label>
+            <div class="ios-row-static">
+              <span>Jumlah Digit</span>
+              <select id="stPadding" class="ios-inline-select">
+                <option value="3">3 digit</option>
+                <option value="4" selected>4 digit</option>
+                <option value="5">5 digit</option>
+                <option value="6">6 digit</option>
+              </select>
+            </div>
+          </div>
+          <div class="ios-group-foot" id="stRenamePreview">Contoh: IMG_1042.jpg</div>
+        </div>
+
+        <!-- Card 6: PNG -> JPEG -->
+        <div id="studioCard-convert" hidden>
+          <div class="ios-group-label">KONVERSI PNG KE JPEG</div>
+          <div class="ios-group-card">
+            <div class="ios-row-static">
+              <span>Kualitas JPEG (<b id="stQualityLabel">88%</b>)</span>
+              <input type="range" id="stJpegQuality" min="70" max="100" value="88" style="width:130px;" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Destination Album -->
+        <div class="ios-group-head-row">
+          <span class="ios-group-label">FOLDER / ALBUM TUJUAN SIMPAN</span>
+          <button type="button" class="ios-text-btn" id="btnStudioNewAlbum">+ Album Baru</button>
+        </div>
+        <div class="ios-group-card">
+          <div class="ios-row-static">
+            <span>Simpan Hasil Ke</span>
+            <select id="studioDestAlbum" class="ios-inline-select"></select>
+          </div>
+        </div>
+
+        <button type="button" class="ios-primary-block" id="btnStudioSaveBatch">
+          Proses &amp; Simpan ke Album
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       DEVICE CATALOG SHEET (127+ Phones & Cameras)
+       ==================================================================== -->
+  <div class="ios-sheet-backdrop" id="deviceCatalogSheet" hidden>
+    <div class="ios-sheet">
+      <div class="ios-sheet-grabber"></div>
+      <div class="ios-sheet-nav">
+        <span class="ios-sheet-spacer"></span>
+        <strong>Pilih Perangkat</strong>
+        <button type="button" class="ios-done-btn" id="btnCloseCatalog">Tutup</button>
+      </div>
+      <div class="ios-sheet-content">
+        <div class="ios-search-field">
+          <i data-icon="search" data-icon-size="16"></i>
+          <input type="search" id="catalogSearchInput" placeholder="Cari iPhone 17 Pro, Sony, Canon…" autocomplete="off" />
+        </div>
+        <div class="ios-chip-row" id="catalogFilterChips">
+          <button type="button" class="ios-chip active" data-cfilter="all">Semua</button>
+          <button type="button" class="ios-chip" data-cfilter="Ponsel">Ponsel</button>
+          <button type="button" class="ios-chip" data-cfilter="Kamera">Kamera</button>
+        </div>
+        <div id="catalogListContainer"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Progress Modal -->
+  <div class="ios-sheet-backdrop ios-center-backdrop" id="progressSheet" hidden>
+    <div class="ios-progress-alert">
+      <strong id="progTitle">Memproses Foto…</strong>
+      <span id="progDetail">Menyiapkan…</span>
+      <div class="ios-prog-track"><div class="ios-prog-fill" id="progFill"></div></div>
+      <small id="progCount">0 / 0</small>
+    </div>
+  </div>
+
+  <!-- Toast Pill -->
+  <div class="ios-toast" id="gfToast" role="status" aria-live="polite"></div>
+
+  <!-- Libraries -->
+  <script src="https://cdn.jsdelivr.net/npm/piexifjs@1.0.6/piexif.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exifr/dist/full.umd.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.js"></script>
+
+  <!-- App Scripts -->
+  <script src="js/icons.js?v=2"></script>
+  <script src="js/device-templates.js?v=2"></script>
+  <script src="js/hdr.js?v=2"></script>
+  <script src="js/exif-engine.js?v=2"></script>
+  <script src="js/storage-bridge.js?v=2"></script>
+  <script src="js/app.js?v=2"></script>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+
+</html>
