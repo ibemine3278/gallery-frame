@@ -67,32 +67,38 @@
     lastBackAt: 0
   };
 
-  /* ---- Bulletproof Body Scroll Lock (Prevents Background Grid Scrolling!) ---- */
-  let lockedScrollY = 0;
+  /* ---- Self-Healing Background Scroll Lock ----
+     Locks page scroll only while an overlay is visible. A MutationObserver watches every
+     overlay, so the lock is ALWAYS released no matter which code path closes the overlay. */
+  const OVERLAY_IDS = [
+    'viewerModal',
+    'settingsSheet',
+    'searchSheet',
+    'albumManageSheet',
+    'coverPickerSheet',
+    'exifStudioSheet',
+    'deviceCatalogSheet',
+    'progressSheet'
+  ];
+
   function updateBodyScrollLock() {
-    const anyOpen = [
-      'viewerModal',
-      'settingsSheet',
-      'searchSheet',
-      'albumManageSheet',
-      'coverPickerSheet',
-      'exifStudioSheet',
-      'deviceCatalogSheet'
-    ].some((id) => {
+    const anyOpen = OVERLAY_IDS.some((id) => {
       const el = $(id);
       return el && !el.hidden && !el.classList.contains('is-closing');
     });
+    document.documentElement.classList.toggle('scroll-locked', anyOpen);
+    if (document.body.style.top) document.body.style.top = '';
+    document.body.classList.remove('scroll-locked');
+  }
 
-    const isLocked = document.body.classList.contains('scroll-locked');
-    if (anyOpen && !isLocked) {
-      lockedScrollY = window.scrollY || window.pageYOffset || 0;
-      document.body.style.top = `-${lockedScrollY}px`;
-      document.body.classList.add('scroll-locked');
-    } else if (!anyOpen && isLocked) {
-      document.body.classList.remove('scroll-locked');
-      document.body.style.top = '';
-      window.scrollTo(0, lockedScrollY);
-    }
+  function watchOverlaysForScrollLock() {
+    if (typeof MutationObserver === 'undefined') return;
+    const mo = new MutationObserver(() => updateBodyScrollLock());
+    OVERLAY_IDS.forEach((id) => {
+      const el = $(id);
+      if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] });
+    });
+    updateBodyScrollLock();
   }
 
   /* ---- Smooth Animated Sheet Open / Close ---- */
@@ -2269,6 +2275,7 @@
     $('btnStudioNewAlbum').onclick = () => createNewAlbumPrompt(true);
 
     /* Attach Universal Swipe-Down-to-Dismiss on Every Bottom Sheet */
+    watchOverlaysForScrollLock();
     ['settingsSheet', 'searchSheet', 'albumManageSheet', 'coverPickerSheet', 'exifStudioSheet', 'deviceCatalogSheet', 'viewerExifSheet'].forEach((id) => {
       attachSheetSwipeDismiss(id);
       const el = $(id);

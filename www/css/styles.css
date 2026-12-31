@@ -91,7 +91,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html,
+html {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-page);
+  overscroll-behavior-y: none;
+}
+
 body {
   margin: 0;
   padding: 0;
@@ -103,17 +109,15 @@ body {
   font-size: 15px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-  overscroll-behavior: none;
+  overflow-x: clip;
+  overscroll-behavior-y: none;
   user-select: none;
 }
 
-body.scroll-locked {
-  position: fixed;
-  left: 0;
-  right: 0;
+/* Lightweight background lock: only blocks page scroll while an overlay is open */
+html.scroll-locked,
+html.scroll-locked body {
   overflow: hidden;
-  touch-action: none;
 }
 
 input,
