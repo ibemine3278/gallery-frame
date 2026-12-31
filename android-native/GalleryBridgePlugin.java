@@ -83,8 +83,21 @@ public class GalleryBridgePlugin extends Plugin {
         return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    @Override
+    protected void handleOnDestroy() {
+        thumbExecutor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void getSystemInsets(PluginCall call) {
+        if (getActivity() == null) {
+            JSObject fallback = new JSObject();
+            fallback.put("top", 0);
+            fallback.put("bottom", 0);
+            call.resolve(fallback);
+            return;
+        }
         getActivity().runOnUiThread(() -> {
             float density = getContext().getResources().getDisplayMetrics().density;
             int topPx = 0;
@@ -111,6 +124,10 @@ public class GalleryBridgePlugin extends Plugin {
 
     @PluginMethod
     public void setStatusBarStyle(PluginCall call) {
+        if (getActivity() == null) {
+            call.resolve();
+            return;
+        }
         final boolean isDark = call.getBoolean("dark", false);
         getActivity().runOnUiThread(() -> {
             try {
@@ -291,11 +308,15 @@ public class GalleryBridgePlugin extends Plugin {
                     }
 
                     if (bmp != null) {
-                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        File tmpFile = new File(thumbDir, idStr + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
                             bmp.compress(Bitmap.CompressFormat.JPEG, 74, fos);
                             fos.flush();
                         } finally {
                             bmp.recycle();
+                        }
+                        if (tmpFile.exists() && tmpFile.length() > 0) {
+                            tmpFile.renameTo(outFile);
                         }
                     }
                 }

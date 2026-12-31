@@ -62,8 +62,160 @@
     expandedDevices: new Set(),
 
     indexBusy: false,
-    toastTimer: 0
+    toastTimer: 0,
+    renderedPhotosCount: 0,
+    lastBackAt: 0
   };
+
+  /* ---- Bulletproof Body Scroll Lock (Prevents Background Grid Scrolling!) ---- */
+  let lockedScrollY = 0;
+  function updateBodyScrollLock() {
+    const anyOpen = [
+      'viewerModal',
+      'settingsSheet',
+      'searchSheet',
+      'albumManageSheet',
+      'coverPickerSheet',
+      'exifStudioSheet',
+      'deviceCatalogSheet'
+    ].some((id) => {
+      const el = $(id);
+      return el && !el.hidden && !el.classList.contains('is-closing');
+    });
+
+    const isLocked = document.body.classList.contains('scroll-locked');
+    if (anyOpen && !isLocked) {
+      lockedScrollY = window.scrollY || window.pageYOffset || 0;
+      document.body.style.top = `-${lockedScrollY}px`;
+      document.body.classList.add('scroll-locked');
+    } else if (!anyOpen && isLocked) {
+      document.body.classList.remove('scroll-locked');
+      document.body.style.top = '';
+      window.scrollTo(0, lockedScrollY);
+    }
+  }
+
+  /* ---- Smooth Animated Sheet Open / Close ---- */
+  function openSheetEl(backdropEl) {
+    if (!backdropEl) return;
+    backdropEl.classList.remove('is-closing');
+    const card = backdropEl.querySelector('.ios-sheet, .ios-exif-card');
+    if (card) {
+      card.classList.remove('is-dragging');
+      card.style.transform = '';
+    }
+    backdropEl.style.backgroundColor = '';
+    backdropEl.hidden = false;
+    updateBodyScrollLock();
+  }
+
+  function closeSheetEl(backdropEl, onDone = null) {
+    if (!backdropEl || backdropEl.hidden || backdropEl.classList.contains('is-closing')) return;
+    const card = backdropEl.querySelector('.ios-sheet, .ios-exif-card');
+    if (card) card.classList.remove('is-dragging');
+    backdropEl.classList.add('is-closing');
+    setTimeout(() => {
+      backdropEl.hidden = true;
+      backdropEl.classList.remove('is-closing');
+      backdropEl.style.backgroundColor = '';
+      if (card) card.style.transform = '';
+      updateBodyScrollLock();
+      if (onDone) onDone();
+    }, 240);
+  }
+
+  /* ---- Universal iOS Swipe-Down-to-Dismiss for All Bottom Sheets ---- */
+  function attachSheetSwipeDismiss(backdropId, onCloseFn = null) {
+    const backdrop = $(backdropId);
+    if (!backdrop) return;
+    const sheet = backdrop.querySelector('.ios-sheet, .ios-exif-card');
+    if (!sheet) return;
+
+    let dragging = false;
+    let startY = 0;
+    let lastY = 0;
+    let startTime = 0;
+    let dy = 0;
+
+    const canStartDrag = (e) => {
+      const target = e.target;
+      if (target.closest('input, select, textarea, .ios-studio-map, .ios-minimap-canvas')) return false;
+      /* Always allow dragging from grabber or top sheet header/nav */
+      if (target.closest('.ios-sheet-grabber, .ios-sheet-nav, .ios-exif-head')) return true;
+      /* Also allow pulling down from scrollable body when scrolled all the way to top */
+      const scroller = target.closest('.ios-sheet-content') || (sheet.classList.contains('ios-exif-card') ? sheet : null);
+      if (scroller && scroller.scrollTop <= 1) return true;
+      return false;
+    };
+
+    sheet.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      if (!canStartDrag(e)) return;
+      startY = e.touches[0].clientY;
+      lastY = startY;
+      startTime = Date.now();
+      dy = 0;
+      dragging = false;
+    }, { passive: true });
+
+    sheet.addEventListener('touchmove', (e) => {
+      if (e.touches.length !== 1 || !startTime) return;
+      const curY = e.touches[0].clientY;
+      const delta = curY - startY;
+      if (!dragging) {
+        if (delta > 10) {
+          /* Re-verify scroller is still at top before locking drag */
+          const scroller = e.target.closest('.ios-sheet-content') || (sheet.classList.contains('ios-exif-card') ? sheet : null);
+          if (!e.target.closest('.ios-sheet-grabber, .ios-sheet-nav, .ios-exif-head') && scroller && scroller.scrollTop > 1) {
+            startTime = 0;
+            return;
+          }
+          dragging = true;
+          sheet.classList.add('is-dragging');
+        } else if (delta < -10) {
+          startTime = 0;
+          return;
+        }
+      }
+      if (dragging) {
+        if (e.cancelable) e.preventDefault();
+        dy = Math.max(0, delta);
+        lastY = curY;
+        sheet.style.transform = `translate3d(0, ${dy}px, 0)`;
+        const alpha = Math.max(0, 0.42 * (1 - dy / 420));
+        backdrop.style.backgroundColor = `rgba(0, 0, 0, ${alpha.toFixed(3)})`;
+      }
+    }, { passive: false });
+
+    const finishDrag = () => {
+      if (!dragging) {
+        startTime = 0;
+        return;
+      }
+      dragging = false;
+      const elapsed = Math.max(1, Date.now() - startTime);
+      const velocity = dy / elapsed;
+      startTime = 0;
+      sheet.classList.remove('is-dragging');
+      if (dy > 95 || (dy > 36 && velocity > 0.45)) {
+        if (onCloseFn) onCloseFn();
+        else closeSheetEl(backdrop);
+      } else {
+        sheet.style.transform = 'translate3d(0, 0, 0)';
+        backdrop.style.backgroundColor = '';
+      }
+    };
+
+    sheet.addEventListener('touchend', finishDrag, { passive: true });
+    sheet.addEventListener('touchcancel', finishDrag, { passive: true });
+  }
+
+  function playSubTransition(el, dir = 'push') {
+    if (!el) return;
+    el.classList.remove('ios-push-in', 'ios-pop-in');
+    void el.offsetWidth;
+    el.classList.add(dir === 'push' ? 'ios-push-in' : 'ios-pop-in');
+  }
 
   function toast(msg) {
     const el = $('gfToast');
@@ -246,7 +398,12 @@
           const item = state.itemsById.get(img.dataset.thumbId);
           if (!item) continue;
           window.GFStorage.resolveThumbnail(item).then((src) => {
-            if (src && img.isConnected) img.src = src;
+            if (src && img.isConnected) {
+              img.onload = () => img.classList.add('is-ready');
+              img.src = src;
+              if (img.complete) img.classList.add('is-ready');
+              img.dataset.thumbLoaded = '1';
+            }
           });
         }
       }, { rootMargin: '360px 0px' })
@@ -257,18 +414,21 @@
       if (img.dataset.thumbLoaded === '1') return;
       const item = state.itemsById.get(img.dataset.thumbId);
       if (!item) return;
+      const markReady = (src) => {
+        if (!src || !img.isConnected) return;
+        img.onload = () => img.classList.add('is-ready');
+        img.src = src;
+        if (img.complete) img.classList.add('is-ready');
+        img.dataset.thumbLoaded = '1';
+      };
       if (item.thumbUrl) {
-        img.src = item.thumbUrl;
-        img.dataset.thumbLoaded = '1';
+        markReady(item.thumbUrl);
       } else if (item.source !== 'android' && item.type === 'image') {
-        img.src = item.url;
-        img.dataset.thumbLoaded = '1';
+        markReady(item.url);
       } else if (thumbObserver) {
         thumbObserver.observe(img);
       } else {
-        window.GFStorage.resolveThumbnail(item).then((src) => {
-          if (src && img.isConnected) img.src = src;
-        });
+        window.GFStorage.resolveThumbnail(item).then(markReady);
       }
     });
   }
@@ -284,7 +444,8 @@
     const readySrc = item.thumbUrl || (item.source !== 'android' && !isVideo ? item.url : EMPTY_PIXEL);
 
     /* Never render <video> in grid tiles (crashes Android MediaCodec); always use lightweight <img> thumbnail! */
-    const mediaTag = `<img src="${esc(readySrc)}" data-thumb-id="${esc(item.id)}" alt="${esc(item.name)}" loading="lazy" decoding="async" />`;
+    const readyClass = readySrc !== EMPTY_PIXEL ? ' is-ready' : '';
+    const mediaTag = `<img class="${readyClass.trim()}" src="${esc(readySrc)}" data-thumb-id="${esc(item.id)}" alt="${esc(item.name)}" loading="lazy" decoding="async" />`;
 
     return `
       <div class="media-tile ${selected ? 'selected' : ''}" data-item-id="${esc(item.id)}">
@@ -385,14 +546,14 @@
   }
 
   /* ========================================================================
-     TAB 1: FOTO (Paginated for 60fps Zero-OOM Scroll on Real Phones)
+     TAB 1: FOTO (Append-Only Pagination for Silky 60fps Scroll!)
      ======================================================================== */
-  function renderPhotosTab() {
+  function renderPhotosTab(appendOnly = false) {
     const allMatching = getPhotoTabItems();
-    const items = allMatching.slice(0, state.photosLimit);
     const wrap = $('photosTimelineContainer');
 
-    if (!items.length) {
+    if (!allMatching.length) {
+      state.renderedPhotosCount = 0;
       wrap.innerHTML = `
         <div class="ios-empty">
           <div class="ios-empty-icon">${window.GFIcons.icon('photos', 40)}</div>
@@ -405,30 +566,67 @@
       return;
     }
 
+    const targetEnd = Math.min(allMatching.length, state.photosLimit);
+    const startIdx = appendOnly && state.renderedPhotosCount > 0 ? state.renderedPhotosCount : 0;
+    if (appendOnly && startIdx >= targetEnd) return;
+
+    const slice = allMatching.slice(startIdx, targetEnd);
     const groups = new Map();
-    for (const item of items) {
+    for (const item of slice) {
       const label = formatDayGroup(item.dateModified);
       if (!groups.has(label)) groups.set(label, []);
       groups.get(label).push(item);
     }
 
-    wrap.innerHTML = [...groups.entries()]
-      .map(
-        ([dayLabel, groupItems]) => `
-        <div class="date-group">
-          <div class="date-group-head">
-            <span class="date-group-title">${esc(dayLabel)}</span>
-            <span class="date-group-count">${groupItems.length}</span>
+    if (!appendOnly || startIdx === 0) {
+      wrap.innerHTML = [...groups.entries()]
+        .map(
+          ([dayLabel, groupItems]) => `
+          <div class="date-group" data-day-group="${esc(dayLabel)}">
+            <div class="date-group-head">
+              <span class="date-group-title">${esc(dayLabel)}</span>
+              <span class="date-group-count">${groupItems.length}</span>
+            </div>
+            <div class="${gridClass()}">
+              ${groupItems.map((it) => renderTileHTML(it)).join('')}
+            </div>
           </div>
-          <div class="${gridClass()}">
-            ${groupItems.map((it) => renderTileHTML(it)).join('')}
-          </div>
-        </div>
-      `
-      )
-      .join('');
-
-    bindMediaGrid(wrap, allMatching);
+        `
+        )
+        .join('');
+      bindMediaGrid(wrap, allMatching);
+    } else {
+      /* Append-only: never destroys existing DOM tiles above while scrolling! */
+      for (const [dayLabel, groupItems] of groups.entries()) {
+        const existingGroup = [...wrap.querySelectorAll('.date-group')].find((g) => g.dataset.dayGroup === dayLabel);
+        if (existingGroup) {
+          const gridEl = existingGroup.querySelector('.media-grid');
+          const fragWrap = document.createElement('div');
+          fragWrap.innerHTML = groupItems.map((it) => renderTileHTML(it)).join('');
+          const newTiles = [...fragWrap.children];
+          newTiles.forEach((node) => gridEl.appendChild(node));
+          const cntEl = existingGroup.querySelector('.date-group-count');
+          if (cntEl) cntEl.textContent = String(gridEl.children.length);
+          bindMediaGrid(existingGroup, allMatching);
+        } else {
+          const groupDiv = document.createElement('div');
+          groupDiv.className = 'date-group';
+          groupDiv.dataset.dayGroup = dayLabel;
+          groupDiv.innerHTML = `
+            <div class="date-group-head">
+              <span class="date-group-title">${esc(dayLabel)}</span>
+              <span class="date-group-count">${groupItems.length}</span>
+            </div>
+            <div class="${gridClass()}">
+              ${groupItems.map((it) => renderTileHTML(it)).join('')}
+            </div>
+          `;
+          wrap.appendChild(groupDiv);
+          bindMediaGrid(groupDiv, allMatching);
+        }
+      }
+    }
+    state.renderedPhotosCount = targetEnd;
   }
 
   /* ========================================================================
@@ -474,6 +672,7 @@
           state.openCollection = { kind: s.kind, key: s.kind, title: s.title };
           syncHeaderAndNav();
           renderCollectionsTab();
+          playSubTransition($('collectionDetailView'), 'push');
         }
       });
     });
@@ -489,6 +688,7 @@
       state.openCollection = { kind: 'folder', key: folder, title: albumTitle(folder) };
       syncHeaderAndNav();
       renderCollectionsTab();
+      playSubTransition($('collectionDetailView'), 'push');
     });
   }
 
@@ -677,6 +877,7 @@
       btn.addEventListener('click', () => {
         const act = btn.dataset.amAct;
         $('albumManageSheet').hidden = true;
+        updateBodyScrollLock();
         if (act === 'rename') {
           const next = prompt(`Nama tampilan untuk "${folder}":`, pref.alias || folder);
           if (next === null) return;
@@ -702,7 +903,7 @@
       });
     });
 
-    $('albumManageSheet').hidden = false;
+    openSheetEl($('albumManageSheet'));
   }
 
   function openCoverPicker(folder) {
@@ -719,13 +920,13 @@
           if (!state.prefs.albums[folder]) state.prefs.albums[folder] = {};
           state.prefs.albums[folder].coverId = picked.id;
           window.GFStorage.savePrefs(state.prefs);
-          $('coverPickerSheet').hidden = true;
+          closeSheetEl($('coverPickerSheet'));
           renderAll();
           toast('Sampul album diperbarui.');
         }
       });
     }
-    $('coverPickerSheet').hidden = false;
+    openSheetEl($('coverPickerSheet'));
   }
 
   function createNewAlbumPrompt(selectInStudio = false) {
@@ -791,6 +992,7 @@
         window.scrollTo({ top: 0 });
         syncHeaderAndNav();
         renderCreativeTab();
+        playSubTransition($('creativePhotosView'), 'push');
       });
       return;
     }
@@ -837,7 +1039,7 @@
       $('connectFolderDesc').textContent = state.storageMode === 'fs-handle' ? 'Folder perangkat aktif terhubung' : 'Hubungkan folder foto/video dari perangkat ini';
     }
 
-    $('settingsSheet').hidden = false;
+    openSheetEl($('settingsSheet'));
   }
 
   function renderSettingsFolderSources() {
@@ -935,12 +1137,22 @@
     state.viewerIndex = Math.max(0, Math.min(list.length - 1, index));
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
-    $('viewerModal').hidden = false;
-    document.body.style.overflow = 'hidden';
+    const modal = $('viewerModal');
+    modal.classList.remove('is-closing');
+    modal.style.opacity = '';
+    const canvas = modal.querySelector('.ios-viewer-canvas');
+    if (canvas) {
+      canvas.classList.remove('is-dragging');
+      canvas.style.transform = '';
+    }
+    modal.hidden = false;
+    updateBodyScrollLock();
     renderViewerItem();
   }
 
   function closeViewer() {
+    const modal = $('viewerModal');
+    if (!modal || modal.hidden || modal.classList.contains('is-closing')) return;
     const vid = $('viewerVideo');
     if (vid) {
       vid.pause();
@@ -948,8 +1160,18 @@
     }
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
-    $('viewerModal').hidden = true;
-    document.body.style.overflow = '';
+    modal.classList.add('is-closing');
+    setTimeout(() => {
+      modal.hidden = true;
+      modal.classList.remove('is-closing');
+      modal.style.opacity = '';
+      const canvas = modal.querySelector('.ios-viewer-canvas');
+      if (canvas) {
+        canvas.classList.remove('is-dragging');
+        canvas.style.transform = '';
+      }
+      updateBodyScrollLock();
+    }, 220);
   }
 
   function renderViewerFilmstrip() {
@@ -1129,7 +1351,7 @@
 
   async function openViewerExifSheet() {
     $('viewerPopover').hidden = true;
-    $('viewerExifSheet').hidden = false;
+    openSheetEl($('viewerExifSheet'));
     const item = state.viewerList[state.viewerIndex];
     if (item) {
       await populateExifReaderData(item);
@@ -1197,32 +1419,96 @@
     };
   }
 
+  /* Interactive 1:1 Finger-Following Viewer Gestures (Swipe Up = EXIF, Swipe Down = Close, Left/Right = Next/Prev) */
   function setupViewerGestures() {
     const stage = $('viewerStage');
-    let sx = 0, sy = 0, active = false;
+    const canvas = stage.querySelector('.ios-viewer-canvas');
+    const modal = $('viewerModal');
+    let sx = 0, sy = 0, dx = 0, dy = 0, startTime = 0, axis = '';
+
     stage.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1 || state.viewerZoom !== 1) { active = false; return; }
+      if (e.touches.length !== 1 || state.viewerZoom !== 1) { axis = ''; startTime = 0; return; }
+      if (e.target.closest('.ios-video-bar')) { axis = ''; startTime = 0; return; }
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
-      active = true;
+      dx = 0;
+      dy = 0;
+      axis = '';
+      startTime = Date.now();
     }, { passive: true });
 
-    stage.addEventListener('touchend', (e) => {
-      if (!active || !e.changedTouches.length) return;
-      active = false;
-      const dx = e.changedTouches[0].clientX - sx;
-      const dy = e.changedTouches[0].clientY - sy;
-      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-        if (dx < 0 && state.viewerIndex < state.viewerList.length - 1) { state.viewerIndex++; renderViewerItem(); }
-        else if (dx > 0 && state.viewerIndex > 0) { state.viewerIndex--; renderViewerItem(); }
-      } else if (dy < -50 && Math.abs(dy) > Math.abs(dx)) {
-        openViewerExifSheet();
-      } else if (dy > 75 && Math.abs(dy) > Math.abs(dx)) {
-        closeViewer();
+    stage.addEventListener('touchmove', (e) => {
+      if (!startTime || e.touches.length !== 1 || state.viewerZoom !== 1) return;
+      dx = e.touches[0].clientX - sx;
+      dy = e.touches[0].clientY - sy;
+
+      if (!axis) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+        canvas.classList.add('is-dragging');
       }
-    }, { passive: true });
 
-    /* Also support mouse wheel up / double click zoom on desktop preview */
+      if (e.cancelable) e.preventDefault();
+
+      if (axis === 'x') {
+        const edgeDamp =
+          (dx > 0 && state.viewerIndex === 0) || (dx < 0 && state.viewerIndex >= state.viewerList.length - 1)
+            ? 0.28
+            : 1;
+        canvas.style.transform = `translate3d(${(dx * edgeDamp).toFixed(1)}px, 0, 0)`;
+      } else if (axis === 'y') {
+        if (dy > 0) {
+          /* Swipe Down: photo follows finger down & scales gently while background fades */
+          const scale = Math.max(0.82, 1 - dy / 1100);
+          canvas.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+          modal.style.opacity = String(Math.max(0.45, 1 - dy / 520));
+        } else {
+          /* Swipe Up: soft rubber-band lift signaling EXIF metadata sheet */
+          canvas.style.transform = `translate3d(0, ${(dy * 0.32).toFixed(1)}px, 0)`;
+        }
+      }
+    }, { passive: false });
+
+    const finishGesture = () => {
+      if (!startTime) return;
+      const elapsed = Math.max(1, Date.now() - startTime);
+      startTime = 0;
+      canvas.classList.remove('is-dragging');
+
+      if (axis === 'x') {
+        const vx = Math.abs(dx) / elapsed;
+        if ((dx < -55 || (dx < -25 && vx > 0.45)) && state.viewerIndex < state.viewerList.length - 1) {
+          canvas.style.transform = 'translate3d(-32px, 0, 0)';
+          state.viewerIndex++;
+          renderViewerItem();
+          requestAnimationFrame(() => { canvas.style.transform = 'translate3d(0, 0, 0)'; });
+        } else if ((dx > 55 || (dx > 25 && vx > 0.45)) && state.viewerIndex > 0) {
+          canvas.style.transform = 'translate3d(32px, 0, 0)';
+          state.viewerIndex--;
+          renderViewerItem();
+          requestAnimationFrame(() => { canvas.style.transform = 'translate3d(0, 0, 0)'; });
+        } else {
+          canvas.style.transform = 'translate3d(0, 0, 0)';
+        }
+      } else if (axis === 'y') {
+        const vy = Math.abs(dy) / elapsed;
+        if (dy > 85 || (dy > 38 && vy > 0.45)) {
+          closeViewer();
+        } else if (dy < -48 || (dy < -24 && vy > 0.45)) {
+          canvas.style.transform = 'translate3d(0, 0, 0)';
+          modal.style.opacity = '';
+          openViewerExifSheet();
+        } else {
+          canvas.style.transform = 'translate3d(0, 0, 0)';
+          modal.style.opacity = '';
+        }
+      }
+      axis = '';
+    };
+
+    stage.addEventListener('touchend', finishGesture, { passive: true });
+    stage.addEventListener('touchcancel', finishGesture, { passive: true });
+
     $('viewerImg').addEventListener('dblclick', () => {
       state.viewerZoom = state.viewerZoom === 1 ? 2.2 : 1;
       $('viewerImg').style.transform = `scale(${state.viewerZoom})`;
@@ -1281,7 +1567,7 @@
     }
 
     syncStudioModulesUI();
-    $('exifStudioSheet').hidden = false;
+    openSheetEl($('exifStudioSheet'));
   }
 
   function applyStudioTemplate(tpl) {
@@ -1386,7 +1672,7 @@
         const picked = window.FrameExifEngine.getTemplates().find((x) => x.id === btn.dataset.pickTpl);
         if (picked) {
           applyStudioTemplate(picked);
-          $('deviceCatalogSheet').hidden = true;
+          closeSheetEl($('deviceCatalogSheet'));
         }
       });
     });
@@ -1639,11 +1925,13 @@
       if (state.tab === 'collections' && state.openCollection) {
         state.openCollection = null;
         renderAll();
+        playSubTransition($('collectionsHomeView'), 'pop');
       } else if (state.tab === 'creative' && state.creativeOpenFolder) {
         state.creativeOpenFolder = null;
         state.selectMode = false;
         state.selectedIds.clear();
         renderAll();
+        playSubTransition($('creativeFoldersView'), 'pop');
       }
     };
 
@@ -1672,9 +1960,9 @@
 
     $('menuOpenSearch').onclick = () => {
       $('headerPopover').hidden = true;
-      $('searchSheet').hidden = false;
+      openSheetEl($('searchSheet'));
       renderSearchResults();
-      setTimeout(() => $('searchInput').focus(), 60);
+      setTimeout(() => $('searchInput').focus(), 120);
     };
     $('menuNewAlbum').onclick = () => {
       $('headerPopover').hidden = true;
@@ -1710,16 +1998,18 @@
     $('btnOpenExifStudio').onclick = () => openExifStudio();
 
     /* Settings Sheet & Sub-Menu Controls */
-    $('btnCloseSettings').onclick = () => { $('settingsSheet').hidden = true; };
-    $('btnCloseSettingsSub').onclick = () => { $('settingsSheet').hidden = true; };
+    $('btnCloseSettings').onclick = () => closeSheetEl($('settingsSheet'));
+    $('btnCloseSettingsSub').onclick = () => closeSheetEl($('settingsSheet'));
     $('btnOpenFolderSubmenu').onclick = () => {
       renderSettingsFolderSources();
       $('settingsMainPage').hidden = true;
       $('settingsFoldersPage').hidden = false;
+      playSubTransition($('settingsFoldersPage'), 'push');
     };
     $('btnSettingsBack').onclick = () => {
       $('settingsFoldersPage').hidden = true;
       $('settingsMainPage').hidden = false;
+      playSubTransition($('settingsMainPage'), 'pop');
     };
     $('btnConnectFolder').onclick = triggerConnectFolder;
     $('btnImportFiles').onclick = () => {
@@ -1779,11 +2069,11 @@
       state.showHiddenAlbums = !state.showHiddenAlbums;
       renderCollectionsTab();
     };
-    $('btnCloseAlbumManage').onclick = () => { $('albumManageSheet').hidden = true; };
-    $('btnCloseCoverPicker').onclick = () => { $('coverPickerSheet').hidden = true; };
+    $('btnCloseAlbumManage').onclick = () => closeSheetEl($('albumManageSheet'));
+    $('btnCloseCoverPicker').onclick = () => closeSheetEl($('coverPickerSheet'));
 
     /* Search Sheet Controls */
-    $('btnCloseSearch').onclick = () => { $('searchSheet').hidden = true; };
+    $('btnCloseSearch').onclick = () => closeSheetEl($('searchSheet'));
     $('searchInput').addEventListener('input', () => {
       state.searchQuery = $('searchInput').value;
       renderSearchResults();
@@ -1803,9 +2093,9 @@
     $('btnViewerPrev').onclick = () => { if (state.viewerIndex > 0) { state.viewerIndex--; renderViewerItem(); } };
     $('btnViewerNext').onclick = () => { if (state.viewerIndex < state.viewerList.length - 1) { state.viewerIndex++; renderViewerItem(); } };
     $('btnViewerInfo').onclick = openViewerExifSheet;
-    $('btnCloseExifReader').onclick = () => { $('viewerExifSheet').hidden = true; };
+    $('btnCloseExifReader').onclick = () => closeSheetEl($('viewerExifSheet'));
     $('viewerExifSheet').addEventListener('click', (e) => {
-      if (e.target === $('viewerExifSheet')) $('viewerExifSheet').hidden = true;
+      if (e.target === $('viewerExifSheet')) closeSheetEl($('viewerExifSheet'));
     });
 
     $('btnViewerMore').onclick = (e) => {
@@ -1859,8 +2149,14 @@
       if (idx >= 0) state.prefs.favorites.splice(idx, 1);
       else state.prefs.favorites.push(item.id);
       window.GFStorage.savePrefs(state.prefs);
-      renderViewerItem();
-      renderAll();
+      /* Targeted DOM update: update viewer heart + matching grid tile without nuking entire timeline! */
+      const fav = isFav(item);
+      const favBtn = $('btnViewerFav');
+      favBtn.classList.toggle('is-fav', fav);
+      favBtn.innerHTML = window.GFIcons.icon(fav ? 'heartFill' : 'heart', 21);
+      document.querySelectorAll(`.media-tile[data-item-id="${CSS.escape(item.id)}"] .tile-top-row > div:last-child`).forEach((slot) => {
+        if (!state.selectMode) slot.innerHTML = fav ? `<span class="tile-fav-dot">${window.GFIcons.icon('heartFill', 14)}</span>` : '';
+      });
     };
     $('btnViewerDownload').onclick = async () => {
       const item = state.viewerList[state.viewerIndex];
@@ -1901,7 +2197,7 @@
     };
 
     /* Studio Events */
-    $('btnCloseStudio').onclick = () => { $('exifStudioSheet').hidden = true; };
+    $('btnCloseStudio').onclick = () => closeSheetEl($('exifStudioSheet'));
     $('btnStudioSaveTop').onclick = runStudioBatchSave;
     $('btnStudioSaveBatch').onclick = runStudioBatchSave;
     document.querySelectorAll('[data-smod]').forEach((chip) => {
@@ -1922,9 +2218,9 @@
     $('btnOpenDeviceCatalog').onclick = () => {
       $('catalogSearchInput').value = '';
       renderDeviceCatalog();
-      $('deviceCatalogSheet').hidden = false;
+      openSheetEl($('deviceCatalogSheet'));
     };
-    $('btnCloseCatalog').onclick = () => { $('deviceCatalogSheet').hidden = true; };
+    $('btnCloseCatalog').onclick = () => closeSheetEl($('deviceCatalogSheet'));
     $('catalogSearchInput').addEventListener('input', renderDeviceCatalog);
     document.querySelectorAll('[data-cfilter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1972,30 +2268,78 @@
     });
     $('btnStudioNewAlbum').onclick = () => createNewAlbumPrompt(true);
 
-    /* Backdrop Dismiss & Escape Key */
-    ['settingsSheet', 'searchSheet', 'albumManageSheet', 'coverPickerSheet', 'exifStudioSheet', 'deviceCatalogSheet'].forEach((id) => {
+    /* Attach Universal Swipe-Down-to-Dismiss on Every Bottom Sheet */
+    ['settingsSheet', 'searchSheet', 'albumManageSheet', 'coverPickerSheet', 'exifStudioSheet', 'deviceCatalogSheet', 'viewerExifSheet'].forEach((id) => {
+      attachSheetSwipeDismiss(id);
       const el = $(id);
       el?.addEventListener('click', (e) => {
-        if (e.target === el) el.hidden = true;
+        if (e.target === el) closeSheetEl(el);
       });
     });
+
+    /* Unified Back Navigation Stack (Invoked by Native Android Gesture Back & Escape Key!) */
+    function handleSystemBack() {
+      if (!$('deviceCatalogSheet').hidden) { closeSheetEl($('deviceCatalogSheet')); return 'handled'; }
+      if (!$('exifStudioSheet').hidden) { closeSheetEl($('exifStudioSheet')); return 'handled'; }
+      if (!$('viewerExifSheet').hidden) { closeSheetEl($('viewerExifSheet')); return 'handled'; }
+      if (!$('viewerPopover').hidden) { $('viewerPopover').hidden = true; return 'handled'; }
+      if (!$('viewerModal').hidden) { closeViewer(); return 'handled'; }
+      if (!$('coverPickerSheet').hidden) { closeSheetEl($('coverPickerSheet')); return 'handled'; }
+      if (!$('albumManageSheet').hidden) { closeSheetEl($('albumManageSheet')); return 'handled'; }
+      if (!$('searchSheet').hidden) { closeSheetEl($('searchSheet')); return 'handled'; }
+      if (!$('settingsSheet').hidden) {
+        if (!$('settingsFoldersPage').hidden) {
+          $('settingsFoldersPage').hidden = true;
+          $('settingsMainPage').hidden = false;
+          playSubTransition($('settingsMainPage'), 'pop');
+          return 'handled';
+        }
+        closeSheetEl($('settingsSheet'));
+        return 'handled';
+      }
+      if (!$('headerPopover').hidden) { $('headerPopover').hidden = true; return 'handled'; }
+      if (state.tab === 'creative' && state.selectMode) {
+        state.selectMode = false;
+        state.selectedIds.clear();
+        renderAll();
+        return 'handled';
+      }
+      if (state.tab === 'creative' && state.creativeOpenFolder) {
+        state.creativeOpenFolder = null;
+        renderAll();
+        playSubTransition($('creativeFoldersView'), 'pop');
+        return 'handled';
+      }
+      if (state.tab === 'collections' && state.openCollection) {
+        state.openCollection = null;
+        renderAll();
+        playSubTransition($('collectionsHomeView'), 'pop');
+        return 'handled';
+      }
+      if (state.tab !== 'photos') {
+        switchTab('photos');
+        return 'handled';
+      }
+      const now = Date.now();
+      if (now - state.lastBackAt < 2000) {
+        return 'exit';
+      }
+      state.lastBackAt = now;
+      toast('Geser kembali sekali lagi untuk keluar');
+      return 'handled';
+    }
+    window.__gfHandleBack = handleSystemBack;
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (!$('deviceCatalogSheet').hidden) $('deviceCatalogSheet').hidden = true;
-        else if (!$('exifStudioSheet').hidden) $('exifStudioSheet').hidden = true;
-        else if (!$('viewerExifSheet').hidden) $('viewerExifSheet').hidden = true;
-        else if (!$('viewerModal').hidden) closeViewer();
-        else if (!$('settingsSheet').hidden) $('settingsSheet').hidden = true;
-        else if (!$('searchSheet').hidden) $('searchSheet').hidden = true;
-        else if (!$('coverPickerSheet').hidden) $('coverPickerSheet').hidden = true;
-        else if (!$('albumManageSheet').hidden) $('albumManageSheet').hidden = true;
+        handleSystemBack();
       } else if (!$('viewerModal').hidden) {
         if (e.key === 'ArrowRight' && state.viewerIndex < state.viewerList.length - 1) { state.viewerIndex++; renderViewerItem(); }
         else if (e.key === 'ArrowLeft' && state.viewerIndex > 0) { state.viewerIndex--; renderViewerItem(); }
       }
     });
 
-    /* Infinite Scroll Pagination Sentinel for Tab Foto */
+    /* Infinite Scroll Append-Only Pagination Sentinel for Tab Foto */
     const sentinel = $('photosLoadMoreSentinel');
     if (sentinel && typeof IntersectionObserver !== 'undefined') {
       const paginator = new IntersectionObserver((entries) => {
@@ -2003,7 +2347,7 @@
           const total = getPhotoTabItems().length;
           if (state.photosLimit < total) {
             state.photosLimit += 90;
-            renderPhotosTab();
+            renderPhotosTab(true);
           }
         }
       }, { rootMargin: '500px 0px' });

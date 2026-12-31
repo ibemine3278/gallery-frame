@@ -20,12 +20,14 @@ fs.copyFileSync(
 );
 console.log('Copied GalleryBridgePlugin.java');
 
-/* 2. Patch MainActivity.java: Register GalleryBridgePlugin + Enable True Edge-to-Edge Transparent Status/Nav Bar */
+/* 2. Patch MainActivity.java: Register GalleryBridgePlugin + Edge-to-Edge + Native Android Back Gesture Handler */
 const mainActivityCode = `package com.faris.galleryframe;
 
 import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
 import android.view.Window;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 
@@ -39,7 +41,28 @@ public class MainActivity extends BridgeActivity {
             WindowCompat.setDecorFitsSystemWindows(window, false);
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
+            }
         } catch (Exception ignored) {}
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().evaluateJavascript(
+                        "(function(){return window.__gfHandleBack ? window.__gfHandleBack() : 'exit';})()",
+                        value -> {
+                            if (value != null && value.contains("exit")) {
+                                moveTaskToBack(true);
+                            }
+                        }
+                    );
+                } else {
+                    moveTaskToBack(true);
+                }
+            }
+        });
     }
 }
 `;

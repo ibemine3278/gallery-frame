@@ -104,7 +104,16 @@ body {
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  overscroll-behavior: none;
   user-select: none;
+}
+
+body.scroll-locked {
+  position: fixed;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  touch-action: none;
 }
 
 input,
@@ -169,6 +178,8 @@ textarea {
     rgba(0, 0, 0, 0.48) 78%,
     transparent 100%
   );
+  transform: translateZ(0);
+  backface-visibility: hidden;
   pointer-events: none;
 }
 
@@ -368,17 +379,37 @@ textarea {
 }
 
 .ios-view {
-  animation: iosViewFade 0.22s ease;
+  animation: iosViewFade 0.22s var(--ease-ios);
+}
+
+.ios-push-in {
+  animation: iosPushIn 0.26s var(--ease-ios);
+}
+
+.ios-pop-in {
+  animation: iosPopIn 0.24s var(--ease-ios);
 }
 
 @keyframes iosViewFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes iosPushIn {
+  from { opacity: 0; transform: translate3d(26px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes iosPopIn {
+  from { opacity: 0; transform: translate3d(-20px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 /* Date Headers in Tab Foto */
 .date-group {
   margin-bottom: 18px;
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 220px;
 }
 
 .date-group-head {
@@ -430,6 +461,7 @@ textarea {
   background: var(--bg-tile);
   overflow: hidden;
   cursor: pointer;
+  contain: layout style paint;
 }
 
 .media-tile img,
@@ -439,6 +471,13 @@ textarea {
   object-fit: cover;
   display: block;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.media-tile img.is-ready,
+.media-tile video {
+  opacity: 1;
 }
 
 .media-tile.selected::after {
@@ -770,6 +809,8 @@ textarea {
   -webkit-backdrop-filter: blur(28px) saturate(195%);
   border: 0.5px solid var(--liquid-border);
   box-shadow: var(--liquid-specular), var(--liquid-shadow), 0 0 0 0.5px var(--liquid-outer-ring);
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .ios-tab-item {
@@ -884,7 +925,19 @@ textarea {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  animation: iosViewFade 0.18s ease;
+  overscroll-behavior: none;
+  transition: opacity 0.24s var(--ease-ios);
+  animation: backdropIn 0.22s ease;
+}
+
+.ios-sheet-backdrop.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .ios-center-backdrop {
@@ -901,7 +954,22 @@ textarea {
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.25);
-  animation: sheetSlideUp 0.28s var(--ease-ios);
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.28s var(--ease-ios);
+  animation: sheetSlideUp 0.3s var(--ease-ios);
+}
+
+.ios-sheet.is-dragging,
+.ios-exif-card.is-dragging {
+  transition: none !important;
+  animation: none !important;
+}
+
+.ios-sheet-backdrop.is-closing .ios-sheet,
+.ios-exif-sheet.is-closing .ios-exif-card {
+  transform: translate3d(0, 105%, 0) !important;
+  transition: transform 0.24s var(--ease-ios) !important;
 }
 
 .ios-sheet-auto {
@@ -925,21 +993,24 @@ textarea {
 }
 
 .ios-sheet-grabber {
-  width: 36px;
+  width: 38px;
   height: 5px;
   border-radius: 99px;
   background: var(--text-tertiary);
-  margin: 8px auto 2px;
+  margin: 10px auto 4px;
   flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
 }
 
 .ios-sheet-nav {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  padding: 8px 16px 12px;
+  padding: 6px 16px 12px;
   border-bottom: 0.5px solid var(--separator);
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .ios-sheet-nav strong {
@@ -974,6 +1045,8 @@ textarea {
 .ios-sheet-content {
   padding: 14px 16px calc(26px + var(--safe-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   flex: 1;
 }
 
@@ -1348,6 +1421,31 @@ textarea {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  overscroll-behavior: none;
+  will-change: opacity, transform;
+  transition: opacity 0.22s var(--ease-ios), background-color 0.2s ease;
+  animation: viewerOpen 0.26s var(--ease-ios);
+}
+
+.ios-viewer.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ios-viewer.is-closing .ios-viewer-canvas {
+  transform: scale(0.9) translate3d(0, 36px, 0);
+  transition: transform 0.22s var(--ease-ios);
+}
+
+@keyframes viewerOpen {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .ios-viewer-top {
@@ -1464,6 +1562,7 @@ textarea {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  touch-action: none;
 }
 
 .ios-viewer-canvas {
@@ -1472,6 +1571,12 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
+  will-change: transform;
+  transition: transform 0.26s var(--ease-ios);
+}
+
+.ios-viewer-canvas.is-dragging {
+  transition: none !important;
 }
 
 .ios-viewer-img,
@@ -1678,18 +1783,30 @@ textarea {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  animation: iosViewFade 0.18s ease;
+  overscroll-behavior: none;
+  transition: opacity 0.22s var(--ease-ios);
+  animation: backdropIn 0.2s ease;
+}
+
+.ios-exif-sheet.is-closing {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .ios-exif-card {
   width: min(520px, 100%);
   max-height: 82dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg-sheet);
   border-radius: 22px 22px 0 0;
   padding: 4px 16px calc(24px + var(--safe-bottom));
   box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.25);
-  animation: sheetSlideUp 0.26s var(--ease-ios);
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.26s var(--ease-ios);
+  animation: sheetSlideUp 0.28s var(--ease-ios);
 }
 
 .ios-exif-head {
@@ -1698,6 +1815,7 @@ textarea {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 2px 8px;
+  touch-action: none;
 }
 
 .ios-exif-title-wrap strong {
