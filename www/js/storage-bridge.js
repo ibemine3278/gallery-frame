@@ -140,12 +140,13 @@
       if (!perm || perm.granted === false) {
         return { items: [], needsPermission: true, mode: 'android' };
       }
-      const res = await plugin.listMedia({ limit: 3000 });
+      const res = await plugin.listMedia({ limit: 1500 });
       const rawItems = res?.items || [];
       const items = rawItems.map((m) => {
         const ext = extOf(m.name);
         const isVideo = m.mediaType === 'video' || isVideoExt(ext);
-        const displayUrl = m.path && window.Capacitor.convertFileSrc ? window.Capacitor.convertFileSrc(m.path) : m.contentUri;
+        const fullUrl = m.path && window.Capacitor.convertFileSrc ? window.Capacitor.convertFileSrc(m.path) : m.contentUri;
+        const thumbUrl = m.thumbPath && window.Capacitor.convertFileSrc ? window.Capacitor.convertFileSrc(m.thumbPath) : '';
         return {
           id: `android-${m.id}`,
           nativeId: String(m.id),
@@ -158,7 +159,8 @@
           height: Number(m.height) || 0,
           duration: Number(m.duration) || 0,
           dateModified: Number(m.dateTaken || m.dateModified || Date.now()),
-          url: displayUrl,
+          url: fullUrl,
+          thumbUrl,
           path: m.path || '',
           contentUri: m.contentUri || '',
           source: 'android',
@@ -633,8 +635,79 @@
     await generateSampleVideo();
   }
 
+  /* ---- Native Android System Insets & Status Bar Theme ---- */
+  async function syncSystemChrome(isDark) {
+    if (!isNativeAndroid() || !getNativePlugin()) return;
+    const plugin = getNativePlugin();
+    try {
+      await plugin.setStatusBarStyle({ dark: Boolean(isDark) });
+    } catch (_) {}
+    try {
+      const insets = await plugin.getSystemInsets();
+      if (insets) {
+        const top = Math.max(0, Number(insets.top) || 0);
+        const bottom = Math.max(0, Number(insets.bottom) || 0);
+        if (top > 0) document.documentElement.style.setProperty('--safe-top', `${top}px`);
+        if (bottom > 0) document.documentElement.style.setProperty('--safe-bottom', `${bottom}px`);
+      }
+    } catch (_) {}
+  }
+
+  /* ---- Concurrency-Bounded Native Thumbnail Resolver (Max 3 at a time -> Zero OOM!) ---- */
+  const thumbPending = new Map();
+  const thumbQueue = [];
+  let thumbRunning = 0;
+
+  function pumpThumbQueue() {
+    while (thumbRunning < 3 && thumbQueue.length > 0) {
+      const job = thumbQueue.shift();
+      thumbRunning++;
+      job()
+        .catch(() => {})
+        .finally(() => {
+          thumbRunning--;
+          pumpThumbQueue();
+        });
+    }
+  }
+
+  function resolveThumbnail(item) {
+    if (!item) return Promise.resolve('');
+    if (item.thumbUrl) return Promise.resolve(item.thumbUrl);
+    if (item.source !== 'android' || !getNativePlugin()) {
+      return Promise.resolve(item.type === 'image' ? item.url : '');
+    }
+    if (thumbPending.has(item.id)) return thumbPending.get(item.id);
+
+    const p = new Promise((resolve) => {
+      thumbQueue.push(async () => {
+        try {
+          const res = await getNativePlugin().getThumbnail({
+            id: item.nativeId,
+            contentUri: item.contentUri,
+            mediaType: item.type
+          });
+          if (res?.thumbPath && window.Capacitor.convertFileSrc) {
+            item.thumbUrl = window.Capacitor.convertFileSrc(res.thumbPath);
+            resolve(item.thumbUrl);
+            return;
+          }
+        } catch (_) {}
+        resolve('');
+      });
+      pumpThumbQueue();
+    }).finally(() => {
+      thumbPending.delete(item.id);
+    });
+
+    thumbPending.set(item.id, p);
+    return p;
+  }
+
   window.GFStorage = {
     isNativeAndroid,
+    syncSystemChrome,
+    resolveThumbnail,
     loadPrefs,
     savePrefs,
     scanAllMedia,

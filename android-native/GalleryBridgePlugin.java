@@ -7,14 +7,22 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.Size;
+import android.view.View;
+import android.view.Window;
 
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -30,6 +38,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(
     name = "GalleryBridge",
@@ -60,6 +70,9 @@ import java.io.OutputStream;
 )
 public class GalleryBridgePlugin extends Plugin {
 
+    /* Bounded thread pool (3 threads) prevents OOM spikes while decoding thumbnails */
+    private final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
+
     private boolean hasMediaReadPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             boolean images = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
@@ -68,6 +81,47 @@ public class GalleryBridgePlugin extends Plugin {
             return images || videos || partial;
         }
         return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void getSystemInsets(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            float density = getContext().getResources().getDisplayMetrics().density;
+            int topPx = 0;
+            int bottomPx = 0;
+            try {
+                View decor = getActivity().getWindow().getDecorView();
+                WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decor);
+                if (insets != null) {
+                    Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                    topPx = bars.top;
+                    bottomPx = bars.bottom;
+                }
+            } catch (Exception ignored) {}
+            if (topPx == 0) {
+                int resId = getContext().getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (resId > 0) topPx = getContext().getResources().getDimensionPixelSize(resId);
+            }
+            JSObject ret = new JSObject();
+            ret.put("top", Math.round(topPx / Math.max(1f, density)));
+            ret.put("bottom", Math.round(bottomPx / Math.max(1f, density)));
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void setStatusBarStyle(PluginCall call) {
+        final boolean isDark = call.getBoolean("dark", false);
+        getActivity().runOnUiThread(() -> {
+            try {
+                Window window = getActivity().getWindow();
+                WindowInsetsControllerCompat ctrl = new WindowInsetsControllerCompat(window, window.getDecorView());
+                /* Light mode background (#fff) needs dark status bar icons (true); dark mode (#000) needs light icons (false) */
+                ctrl.setAppearanceLightStatusBars(!isDark);
+                ctrl.setAppearanceLightNavigationBars(!isDark);
+            } catch (Exception ignored) {}
+            call.resolve();
+        });
     }
 
     @PluginMethod
@@ -100,7 +154,7 @@ public class GalleryBridgePlugin extends Plugin {
             call.reject("Izin akses media belum diberikan.");
             return;
         }
-        final int limit = call.getInt("limit", 3000);
+        final int limit = call.getInt("limit", 1500);
 
         new Thread(() -> {
             JSArray items = new JSArray();
@@ -126,6 +180,8 @@ public class GalleryBridgePlugin extends Plugin {
                 + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ","
                 + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
             String sortOrder = MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC";
+
+            File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs");
 
             try (Cursor cursor = resolver.query(queryUri, projection, selection, null, sortOrder)) {
                 if (cursor != null) {
@@ -166,6 +222,8 @@ public class GalleryBridgePlugin extends Plugin {
                         long timestamp = taken > 0 ? taken : (modSec * 1000L);
                         String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
 
+                        File cachedThumb = new File(thumbDir, id + ".jpg");
+
                         JSObject obj = new JSObject();
                         obj.put("id", id);
                         obj.put("name", name);
@@ -180,6 +238,9 @@ public class GalleryBridgePlugin extends Plugin {
                         obj.put("dateModified", modSec * 1000L);
                         obj.put("path", path != null ? path : "");
                         obj.put("contentUri", contentUri.toString());
+                        if (cachedThumb.exists() && cachedThumb.length() > 0) {
+                            obj.put("thumbPath", cachedThumb.getAbsolutePath());
+                        }
 
                         items.put(obj);
                         count++;
@@ -192,6 +253,62 @@ public class GalleryBridgePlugin extends Plugin {
                 call.reject("Gagal memindai galeri: " + ex.getMessage());
             }
         }).start();
+    }
+
+    /**
+     * Generates & disk-caches a tiny ~8KB 240x240 JPEG thumbnail for any photo or video.
+     * Prevents Android WebView from ever decoding 12-50MP originals in the grid (Zero OOM!).
+     */
+    @PluginMethod
+    public void getThumbnail(PluginCall call) {
+        final String idStr = call.getString("id", "");
+        final String uriStr = call.getString("contentUri", "");
+        final boolean isVideo = "video".equals(call.getString("mediaType", "image"));
+        if (idStr == null || idStr.isEmpty() || uriStr == null || uriStr.isEmpty()) {
+            call.reject("Parameter thumbnail tidak lengkap.");
+            return;
+        }
+
+        thumbExecutor.execute(() -> {
+            try {
+                File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs");
+                if (!thumbDir.exists()) thumbDir.mkdirs();
+                File outFile = new File(thumbDir, idStr + ".jpg");
+
+                if (!outFile.exists() || outFile.length() == 0) {
+                    Bitmap bmp = null;
+                    ContentResolver resolver = getContext().getContentResolver();
+                    Uri uri = Uri.parse(uriStr);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        bmp = resolver.loadThumbnail(uri, new Size(240, 240), null);
+                    } else {
+                        long numId = Long.parseLong(idStr);
+                        if (isVideo) {
+                            bmp = MediaStore.Video.Thumbnails.getThumbnail(resolver, numId, MediaStore.Video.Thumbnails.MINI_KIND, null);
+                        } else {
+                            bmp = MediaStore.Images.Thumbnails.getThumbnail(resolver, numId, MediaStore.Images.Thumbnails.MINI_KIND, null);
+                        }
+                    }
+
+                    if (bmp != null) {
+                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 74, fos);
+                            fos.flush();
+                        } finally {
+                            bmp.recycle();
+                        }
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("thumbPath", outFile.exists() ? outFile.getAbsolutePath() : "");
+                call.resolve(ret);
+            } catch (Exception ex) {
+                JSObject ret = new JSObject();
+                ret.put("thumbPath", "");
+                call.resolve(ret);
+            }
+        });
     }
 
     @PluginMethod

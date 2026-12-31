@@ -21,9 +21,11 @@
   const state = {
     tab: 'photos', // 'photos' | 'collections' | 'creative'
     allItems: [],
+    itemsById: new Map(),
     prefs: window.GFStorage.loadPrefs(),
     storageMode: 'web',
     needsPermission: false,
+    photosLimit: 90,
 
     /* Tab Koleksi subview */
     showHiddenAlbums: false,
@@ -79,6 +81,7 @@
     if (sw) sw.checked = isDark;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', isDark ? '#000000' : '#ffffff');
+    window.GFStorage.syncSystemChrome?.(isDark);
   }
 
   function setDarkMode(enableDark) {
@@ -164,9 +167,13 @@
     if (state.tab === 'photos') {
       leftWrap.classList.remove('is-subview');
       backBtn.hidden = true;
+      backBtn.classList.remove('is-folder-pill');
+      titleEl.hidden = false;
       selToggle.hidden = true;
       titleEl.textContent = 'Foto';
     } else if (state.tab === 'collections') {
+      backBtn.classList.remove('is-folder-pill');
+      titleEl.hidden = false;
       if (state.openCollection) {
         leftWrap.classList.add('is-subview');
         backBtn.hidden = false;
@@ -181,16 +188,20 @@
       }
     } else if (state.tab === 'creative') {
       if (state.creativeOpenFolder) {
-        leftWrap.classList.add('is-subview');
+        /* Khusus Kreatif: nama folder diletakkan di dalam pil tombol kembali agar hemat ruang */
+        leftWrap.classList.remove('is-subview');
         backBtn.hidden = false;
-        backLbl.textContent = 'Kreatif';
-        titleEl.textContent = state.creativeOpenFolder === '__all__' ? 'Semua Foto' : albumTitle(state.creativeOpenFolder);
+        backBtn.classList.add('is-folder-pill');
+        backLbl.textContent = state.creativeOpenFolder === '__all__' ? 'Semua Foto' : albumTitle(state.creativeOpenFolder);
+        titleEl.hidden = true;
         const hasPhotos = getCreativeFolderPhotos().length > 0;
         selToggle.hidden = !hasPhotos;
         selToggle.textContent = state.selectMode ? 'Selesai' : 'Pilih';
       } else {
         leftWrap.classList.remove('is-subview');
         backBtn.hidden = true;
+        backBtn.classList.remove('is-folder-pill');
+        titleEl.hidden = false;
         selToggle.hidden = true;
         titleEl.textContent = 'Kreatif';
       }
@@ -223,6 +234,46 @@
   }
 
   /* ========================================================================
+     LAZY THUMBNAIL OBSERVER (Zero OOM on Android — loads tiny 240px thumbs only when visible)
+     ======================================================================== */
+  const EMPTY_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const thumbObserver = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const img = entry.target;
+          thumbObserver.unobserve(img);
+          const item = state.itemsById.get(img.dataset.thumbId);
+          if (!item) continue;
+          window.GFStorage.resolveThumbnail(item).then((src) => {
+            if (src && img.isConnected) img.src = src;
+          });
+        }
+      }, { rootMargin: '360px 0px' })
+    : null;
+
+  function observeLazyThumbs(root = document) {
+    root.querySelectorAll('img[data-thumb-id]').forEach((img) => {
+      if (img.dataset.thumbLoaded === '1') return;
+      const item = state.itemsById.get(img.dataset.thumbId);
+      if (!item) return;
+      if (item.thumbUrl) {
+        img.src = item.thumbUrl;
+        img.dataset.thumbLoaded = '1';
+      } else if (item.source !== 'android' && item.type === 'image') {
+        img.src = item.url;
+        img.dataset.thumbLoaded = '1';
+      } else if (thumbObserver) {
+        thumbObserver.observe(img);
+      } else {
+        window.GFStorage.resolveThumbnail(item).then((src) => {
+          if (src && img.isConnected) img.src = src;
+        });
+      }
+    });
+  }
+
+  /* ========================================================================
      TILE RENDERING & INTERACTION (Normal Tap = Viewer, Long-Press = Multi-Select)
      ======================================================================== */
   function renderTileHTML(item, { showCheck = false } = {}) {
@@ -230,10 +281,10 @@
     const fav = isFav(item);
     const isHdr = Boolean(item.meta?.isUltraHdr);
     const isVideo = item.type === 'video';
+    const readySrc = item.thumbUrl || (item.source !== 'android' && !isVideo ? item.url : EMPTY_PIXEL);
 
-    const mediaTag = isVideo
-      ? `<video src="${esc(item.url)}" muted preload="metadata" playsinline></video>`
-      : `<img src="${esc(item.url)}" alt="${esc(item.name)}" loading="lazy" decoding="async" />`;
+    /* Never render <video> in grid tiles (crashes Android MediaCodec); always use lightweight <img> thumbnail! */
+    const mediaTag = `<img src="${esc(readySrc)}" data-thumb-id="${esc(item.id)}" alt="${esc(item.name)}" loading="lazy" decoding="async" />`;
 
     return `
       <div class="media-tile ${selected ? 'selected' : ''}" data-item-id="${esc(item.id)}">
@@ -330,13 +381,15 @@
         if (idx >= 0) openViewer(itemList, idx);
       });
     });
+    observeLazyThumbs(container);
   }
 
   /* ========================================================================
-     TAB 1: FOTO
+     TAB 1: FOTO (Paginated for 60fps Zero-OOM Scroll on Real Phones)
      ======================================================================== */
   function renderPhotosTab() {
-    const items = getPhotoTabItems();
+    const allMatching = getPhotoTabItems();
+    const items = allMatching.slice(0, state.photosLimit);
     const wrap = $('photosTimelineContainer');
 
     if (!items.length) {
@@ -375,7 +428,7 @@
       )
       .join('');
 
-    bindMediaGrid(wrap, items);
+    bindMediaGrid(wrap, allMatching);
   }
 
   /* ========================================================================
@@ -444,10 +497,9 @@
     const pref = albumPref(folder);
     const coverItem = (pref.coverId && liveItems.find((x) => x.id === pref.coverId)) || folderItems[0] || null;
     const hidden = isHiddenFolder(folder);
+    const coverSrc = coverItem ? (coverItem.thumbUrl || (coverItem.source !== 'android' && coverItem.type === 'image' ? coverItem.url : EMPTY_PIXEL)) : '';
     const coverHtml = coverItem
-      ? coverItem.type === 'video'
-        ? `<video src="${esc(coverItem.url)}" muted preload="metadata" playsinline></video>`
-        : `<img src="${esc(coverItem.url)}" alt="${esc(albumTitle(folder))}" loading="lazy" />`
+      ? `<img src="${esc(coverSrc)}" data-thumb-id="${esc(coverItem.id)}" alt="${esc(albumTitle(folder))}" loading="lazy" decoding="async" />`
       : `<div class="album-empty-cover">${window.GFIcons.icon('folder', 32)}</div>`;
 
     return `
@@ -484,6 +536,7 @@
     container.querySelectorAll('.album-card[data-album]').forEach((card) => {
       card.addEventListener('click', () => onOpen(card.dataset.album));
     });
+    observeLazyThumbs(container);
   }
 
   function getOpenCollectionItems() {
@@ -712,8 +765,10 @@
       const folders = allKnownFolders(false);
 
       /* "Semua Foto" card + each individual Folder card */
-      const allCover = livePhotos[0]
-        ? `<img src="${esc(livePhotos[0].url)}" alt="Semua Foto" loading="lazy" />`
+      const allCoverItem = livePhotos[0];
+      const allCoverSrc = allCoverItem ? (allCoverItem.thumbUrl || (allCoverItem.source !== 'android' ? allCoverItem.url : EMPTY_PIXEL)) : '';
+      const allCover = allCoverItem
+        ? `<img src="${esc(allCoverSrc)}" data-thumb-id="${esc(allCoverItem.id)}" alt="Semua Foto" loading="lazy" />`
         : `<div class="album-empty-cover">${window.GFIcons.icon('photos', 32)}</div>`;
 
       const allCardHTML = `
@@ -764,12 +819,15 @@
   }
 
   /* ========================================================================
-     PENGATURAN SHEET (Default Tab Foto Folder Sources, Connect Folder, Theme)
+     PENGATURAN SHEET (Main Page + Sub-Menu "Pilih Folder Foto" with iOS Checkmarks)
      ======================================================================== */
   function openSettingsSheet() {
     $('headerPopover').hidden = true;
+    $('settingsMainPage').hidden = false;
+    $('settingsFoldersPage').hidden = true;
     applyThemeState();
     $('switchDenseGrid').checked = Boolean(state.prefs.gridDense);
+    $('settingsFolderCountBadge').textContent = `${getEnabledPhotoSources().length} Folder`;
 
     if (window.GFStorage.isNativeAndroid()) {
       $('connectFolderTitle').textContent = state.needsPermission ? 'Izinkan Akses Foto & Video' : 'Segarkan Pustaka Media';
@@ -779,13 +837,13 @@
       $('connectFolderDesc').textContent = state.storageMode === 'fs-handle' ? 'Folder perangkat aktif terhubung' : 'Hubungkan folder foto/video dari perangkat ini';
     }
 
-    renderSettingsFolderSources();
     $('settingsSheet').hidden = false;
   }
 
   function renderSettingsFolderSources() {
     const folders = allKnownFolders(false);
     const enabled = new Set(getEnabledPhotoSources());
+    $('settingsFolderCountBadge').textContent = `${enabled.size} Folder`;
     const box = $('folderSourceList');
 
     if (!folders.length) {
@@ -793,36 +851,38 @@
       return;
     }
 
+    /* Authentic iOS Checkmark List Rows (Zero square boxes!) */
     box.innerHTML = folders
       .map((f) => {
         const cnt = activeItems().filter((x) => x.folder === f).length;
+        const checked = enabled.has(f);
         return `
-          <label class="ios-row-static" style="cursor:pointer;">
+          <button type="button" class="ios-row-btn" data-src-row="${esc(f)}">
             <div class="ios-row-copy">
               <strong>${esc(albumTitle(f))}</strong>
               <small>${cnt} media</small>
             </div>
-            <input type="checkbox" class="ios-switch" data-src-cb="${esc(f)}" ${enabled.has(f) ? 'checked' : ''} />
-          </label>
+            <span class="ios-check-mark">${checked ? window.GFIcons.icon('check', 18) : ''}</span>
+          </button>
         `;
       })
       .join('');
 
-    box.querySelectorAll('[data-src-cb]').forEach((cb) => {
-      cb.addEventListener('change', () => {
-        const folder = cb.dataset.srcCb;
-        if (cb.checked) {
-          enabled.add(folder);
-        } else {
+    box.querySelectorAll('[data-src-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const folder = btn.dataset.srcRow;
+        if (enabled.has(folder)) {
           if (enabled.size <= 1) {
-            cb.checked = true;
             toast('Minimal 1 folder harus aktif untuk Tab Foto.');
             return;
           }
           enabled.delete(folder);
+        } else {
+          enabled.add(folder);
         }
         state.prefs.photoSources = [...enabled];
         window.GFStorage.savePrefs(state.prefs);
+        renderSettingsFolderSources();
         renderAll();
       });
     });
@@ -867,12 +927,13 @@
   }
 
   /* ========================================================================
-     CLEAN FULLSCREEN VIEWER + VIDEO PLAYER + SLIDE-UP EXIF SHEET
+     APPLE iOS 26 FULLSCREEN VIEWER + FILMSTRIP + VIDEO BAR + SLIDE-UP EXIF
      ======================================================================== */
   function openViewer(list, index) {
     if (!list || !list.length) return;
     state.viewerList = list;
     state.viewerIndex = Math.max(0, Math.min(list.length - 1, index));
+    $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
     $('viewerModal').hidden = false;
     document.body.style.overflow = 'hidden';
@@ -885,9 +946,41 @@
       vid.pause();
       vid.removeAttribute('src');
     }
+    $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
     $('viewerModal').hidden = true;
     document.body.style.overflow = '';
+  }
+
+  function renderViewerFilmstrip() {
+    const strip = $('viewerFilmstrip');
+    if (!strip) return;
+    const list = state.viewerList;
+    if (list.length <= 1) {
+      strip.innerHTML = '';
+      return;
+    }
+    /* Window of up to 15 neighbors around active index so strip stays lightweight */
+    const start = Math.max(0, state.viewerIndex - 7);
+    const end = Math.min(list.length, start + 15);
+    const html = [];
+    for (let i = start; i < end; i++) {
+      const it = list[i];
+      const src = it.thumbUrl || (it.source !== 'android' && it.type === 'image' ? it.url : EMPTY_PIXEL);
+      html.push(
+        `<div class="ios-film-item ${i === state.viewerIndex ? 'active' : ''}" data-film-idx="${i}">
+           <img src="${esc(src)}" data-thumb-id="${esc(it.id)}" alt="" />
+         </div>`
+      );
+    }
+    strip.innerHTML = html.join('');
+    strip.querySelectorAll('[data-film-idx]').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.viewerIndex = Number(el.dataset.filmIdx);
+        renderViewerItem();
+      });
+    });
+    observeLazyThumbs(strip);
   }
 
   async function renderViewerItem() {
@@ -897,20 +990,30 @@
       return;
     }
     state.viewerZoom = 1;
-    $('viewerTitleDate').textContent = formatDayGroup(item.dateModified);
-    $('viewerSubFolder').textContent = albumTitle(item.folder);
+    $('viewerPopover').hidden = true;
+
+    const d = new Date(item.dateModified);
+    $('viewerTitleDate').textContent = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    $('viewerSubTime').textContent = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 
     const fav = isFav(item);
     const favBtn = $('btnViewerFav');
     favBtn.classList.toggle('is-fav', fav);
-    favBtn.innerHTML = window.GFIcons.icon(fav ? 'heartFill' : 'heart', 20);
+    favBtn.innerHTML = window.GFIcons.icon(fav ? 'heartFill' : 'heart', 21);
 
     const trashed = isTrashed(item);
     $('btnViewerDelete').innerHTML = window.GFIcons.icon(trashed ? 'restore' : 'trash', 20);
-    $('btnViewerEditExif').hidden = item.type !== 'image';
+
+    const isImg = item.type === 'image';
+    $('btnViewerEditExif').hidden = !isImg;
+    $('vMenuEditExif').hidden = !isImg;
+    $('vMenuEditSep').hidden = !isImg;
+    $('vMenuExternalVideo').hidden = isImg;
+    $('vMenuExtSep').hidden = isImg;
 
     $('btnViewerPrev').hidden = state.viewerIndex <= 0;
     $('btnViewerNext').hidden = state.viewerIndex >= state.viewerList.length - 1;
+    $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
 
     const img = $('viewerImg');
     const vid = $('viewerVideo');
@@ -925,7 +1028,7 @@
       vid.src = item.url;
       vid.playbackRate = state.vidSpeeds[state.vidSpeedIdx] || 1;
       $('btnVidSpeed').textContent = `${vid.playbackRate}x`;
-      $('btnVidPlay').innerHTML = window.GFIcons.icon('playFill', 16);
+      $('btnVidPlay').innerHTML = window.GFIcons.icon('playFill', 18);
       vid.play().catch(() => {});
     } else {
       vid.pause();
@@ -935,7 +1038,13 @@
       img.src = item.url;
     }
 
-    await populateExifReaderData(item);
+    renderViewerFilmstrip();
+
+    /* On Android, avoid heavy EXIF decode until Info (i) is opened; on Web, read right away */
+    if (!window.GFStorage.isNativeAndroid() || !$('viewerExifSheet').hidden) {
+      await populateExifReaderData(item);
+      $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
+    }
   }
 
   async function populateExifReaderData(item) {
@@ -1018,11 +1127,16 @@
     }
   }
 
-  function openViewerExifSheet() {
+  async function openViewerExifSheet() {
+    $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = false;
     const item = state.viewerList[state.viewerIndex];
-    if (item?.meta && Number.isFinite(item.meta.lat) && Number.isFinite(item.meta.lon)) {
-      renderReadOnlyMiniMap(item.meta.lat, item.meta.lon);
+    if (item) {
+      await populateExifReaderData(item);
+      $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
+      if (item.meta && Number.isFinite(item.meta.lat) && Number.isFinite(item.meta.lon)) {
+        renderReadOnlyMiniMap(item.meta.lat, item.meta.lon);
+      }
     }
   }
 
@@ -1054,21 +1168,19 @@
     const vid = $('viewerVideo');
     const scrub = $('vidScrubber');
     const syncPlay = () => {
-      $('btnVidPlay').innerHTML = window.GFIcons.icon(vid.paused ? 'playFill' : 'pauseFill', 16);
+      $('btnVidPlay').innerHTML = window.GFIcons.icon(vid.paused ? 'playFill' : 'pauseFill', 18);
     };
     vid.addEventListener('play', syncPlay);
     vid.addEventListener('pause', syncPlay);
     vid.addEventListener('loadedmetadata', () => {
-      $('vidDuration').textContent = fmtDuration(vid.duration);
       const cur = state.viewerList[state.viewerIndex];
       if (cur && !cur.duration && Number.isFinite(vid.duration)) cur.duration = vid.duration;
     });
     vid.addEventListener('timeupdate', () => {
-      $('vidCurrentTime').textContent = fmtDuration(vid.currentTime);
       if (vid.duration > 0) scrub.value = String((vid.currentTime / vid.duration) * 100);
     });
     vid.addEventListener('error', () => {
-      toast('Format video membutuhkan pemutar eksternal.');
+      toast('Format video membutuhkan pemutar eksternal (menu titik tiga kanan atas).');
     });
     scrub.addEventListener('input', () => {
       if (vid.duration > 0) vid.currentTime = (Number(scrub.value) / 100) * vid.duration;
@@ -1076,18 +1188,12 @@
     $('btnVidPlay').onclick = () => (vid.paused ? vid.play() : vid.pause());
     $('btnVidMute').onclick = () => {
       vid.muted = !vid.muted;
-      $('btnVidMute').innerHTML = window.GFIcons.icon(vid.muted ? 'volumeOff' : 'volumeOn', 16);
+      $('btnVidMute').innerHTML = window.GFIcons.icon(vid.muted ? 'volumeOff' : 'volumeOn', 18);
     };
     $('btnVidSpeed').onclick = () => {
       state.vidSpeedIdx = (state.vidSpeedIdx + 1) % state.vidSpeeds.length;
       vid.playbackRate = state.vidSpeeds[state.vidSpeedIdx];
       $('btnVidSpeed').textContent = `${vid.playbackRate}x`;
-    };
-    $('btnVidExternal').onclick = async () => {
-      const item = state.viewerList[state.viewerIndex];
-      if (!item) return;
-      const opened = await window.GFStorage.openExternalVideo(item);
-      toast(opened ? 'Membuka pemutar eksternal…' : 'Mengunduh video…');
     };
   }
 
@@ -1439,10 +1545,10 @@
   }
 
   /* ========================================================================
-     BACKGROUND METADATA INDEXER
+     BACKGROUND METADATA INDEXER (Web/PC Only — NEVER runs full-res read on Android!)
      ======================================================================== */
   async function runBackgroundMetadataIndexer() {
-    if (state.indexBusy) return;
+    if (window.GFStorage.isNativeAndroid() || state.indexBusy) return;
     state.indexBusy = true;
     try {
       let changed = false;
@@ -1493,8 +1599,10 @@
   async function reloadLibrary() {
     const res = await window.GFStorage.scanAllMedia();
     state.allItems = res.items || [];
+    state.itemsById = new Map(state.allItems.map((x) => [x.id, x]));
     state.needsPermission = Boolean(res.needsPermission);
     state.storageMode = res.mode || 'web';
+    state.photosLimit = 90;
     renderAll();
     runBackgroundMetadataIndexer();
   }
@@ -1508,9 +1616,11 @@
     }
     if (res) {
       state.allItems = res.items || [];
+      state.itemsById = new Map(state.allItems.map((x) => [x.id, x]));
       state.needsPermission = Boolean(res.needsPermission);
       state.storageMode = res.mode || 'fs-handle';
       state.prefs.photoSources = null;
+      state.photosLimit = 90;
       renderSettingsFolderSources();
       renderAll();
       runBackgroundMetadataIndexer();
@@ -1599,8 +1709,18 @@
     };
     $('btnOpenExifStudio').onclick = () => openExifStudio();
 
-    /* Settings Sheet Controls */
+    /* Settings Sheet & Sub-Menu Controls */
     $('btnCloseSettings').onclick = () => { $('settingsSheet').hidden = true; };
+    $('btnCloseSettingsSub').onclick = () => { $('settingsSheet').hidden = true; };
+    $('btnOpenFolderSubmenu').onclick = () => {
+      renderSettingsFolderSources();
+      $('settingsMainPage').hidden = true;
+      $('settingsFoldersPage').hidden = false;
+    };
+    $('btnSettingsBack').onclick = () => {
+      $('settingsFoldersPage').hidden = true;
+      $('settingsMainPage').hidden = false;
+    };
     $('btnConnectFolder').onclick = triggerConnectFolder;
     $('btnImportFiles').onclick = () => {
       $('filePickerInput').value = '';
@@ -1678,7 +1798,7 @@
       });
     });
 
-    /* Viewer Controls (Including Single-Photo "Edit EXIF" Button!) */
+    /* Viewer Controls (Apple iOS 26 Three-Dots Popover + 3-Part Bottom Bar) */
     $('btnViewerClose').onclick = closeViewer;
     $('btnViewerPrev').onclick = () => { if (state.viewerIndex > 0) { state.viewerIndex--; renderViewerItem(); } };
     $('btnViewerNext').onclick = () => { if (state.viewerIndex < state.viewerList.length - 1) { state.viewerIndex++; renderViewerItem(); } };
@@ -1688,12 +1808,44 @@
       if (e.target === $('viewerExifSheet')) $('viewerExifSheet').hidden = true;
     });
 
-    $('btnViewerEditExif').onclick = () => {
+    $('btnViewerMore').onclick = (e) => {
+      e.stopPropagation();
+      $('viewerPopover').hidden = !$('viewerPopover').hidden;
+    };
+    document.addEventListener('pointerdown', (e) => {
+      const vp = $('viewerPopover');
+      if (vp && !vp.hidden && !vp.contains(e.target) && !e.target.closest('#btnViewerMore')) {
+        vp.hidden = true;
+      }
+    });
+
+    const openSingleEditExif = () => {
       const item = state.viewerList[state.viewerIndex];
       if (!item || item.type !== 'image') return;
       closeViewer();
       openExifStudio([item.id]);
     };
+    $('btnViewerEditExif').onclick = openSingleEditExif;
+    $('vMenuEditExif').onclick = openSingleEditExif;
+
+    $('vMenuSetCover').onclick = () => {
+      $('viewerPopover').hidden = true;
+      const item = state.viewerList[state.viewerIndex];
+      if (!item) return;
+      if (!state.prefs.albums[item.folder]) state.prefs.albums[item.folder] = {};
+      state.prefs.albums[item.folder].coverId = item.id;
+      window.GFStorage.savePrefs(state.prefs);
+      renderAll();
+      toast(`Sampul "${albumTitle(item.folder)}" diatur.`);
+    };
+    $('vMenuExternalVideo').onclick = async () => {
+      $('viewerPopover').hidden = true;
+      const item = state.viewerList[state.viewerIndex];
+      if (!item) return;
+      const opened = await window.GFStorage.openExternalVideo(item);
+      toast(opened ? 'Membuka pemutar eksternal…' : 'Mengunduh video…');
+    };
+
     $('btnReaderAddGps').onclick = () => {
       const item = state.viewerList[state.viewerIndex];
       if (!item || item.type !== 'image') return;
@@ -1709,15 +1861,6 @@
       window.GFStorage.savePrefs(state.prefs);
       renderViewerItem();
       renderAll();
-    };
-    $('btnViewerSetCover').onclick = () => {
-      const item = state.viewerList[state.viewerIndex];
-      if (!item) return;
-      if (!state.prefs.albums[item.folder]) state.prefs.albums[item.folder] = {};
-      state.prefs.albums[item.folder].coverId = item.id;
-      window.GFStorage.savePrefs(state.prefs);
-      renderAll();
-      toast(`Sampul "${albumTitle(item.folder)}" diatur.`);
     };
     $('btnViewerDownload').onclick = async () => {
       const item = state.viewerList[state.viewerIndex];
@@ -1851,6 +1994,21 @@
         else if (e.key === 'ArrowLeft' && state.viewerIndex > 0) { state.viewerIndex--; renderViewerItem(); }
       }
     });
+
+    /* Infinite Scroll Pagination Sentinel for Tab Foto */
+    const sentinel = $('photosLoadMoreSentinel');
+    if (sentinel && typeof IntersectionObserver !== 'undefined') {
+      const paginator = new IntersectionObserver((entries) => {
+        if (entries[0]?.isIntersecting && state.tab === 'photos') {
+          const total = getPhotoTabItems().length;
+          if (state.photosLimit < total) {
+            state.photosLimit += 90;
+            renderPhotosTab();
+          }
+        }
+      }, { rootMargin: '500px 0px' });
+      paginator.observe(sentinel);
+    }
 
     /* Initial Library Load */
     await reloadLibrary();

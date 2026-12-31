@@ -1,4 +1,4 @@
-/* Injects GalleryBridgePlugin, Android media permissions, and app icons into the Capacitor Android project during Cloud Build. */
+/* Injects GalleryBridgePlugin, Edge-to-Edge Status Bar, Android permissions, and app icons into the Capacitor Android project during Cloud Build. */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,16 +14,19 @@ if (!fs.existsSync(androidAppMain)) {
 fs.mkdirSync(pkgDir, { recursive: true });
 
 /* 1. Copy GalleryBridgePlugin.java */
-const pluginSrc = path.join(root, 'android-native', 'GalleryBridgePlugin.java');
-const pluginDest = path.join(pkgDir, 'GalleryBridgePlugin.java');
-fs.copyFileSync(pluginSrc, pluginDest);
+fs.copyFileSync(
+  path.join(root, 'android-native', 'GalleryBridgePlugin.java'),
+  path.join(pkgDir, 'GalleryBridgePlugin.java')
+);
 console.log('Copied GalleryBridgePlugin.java');
 
-/* 2. Patch MainActivity.java to register GalleryBridgePlugin */
-const mainActPath = path.join(pkgDir, 'MainActivity.java');
+/* 2. Patch MainActivity.java: Register GalleryBridgePlugin + Enable True Edge-to-Edge Transparent Status/Nav Bar */
 const mainActivityCode = `package com.faris.galleryframe;
 
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.Window;
+import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -31,11 +34,17 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(GalleryBridgePlugin.class);
         super.onCreate(savedInstanceState);
+        try {
+            Window window = getWindow();
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        } catch (Exception ignored) {}
     }
 }
 `;
-fs.writeFileSync(mainActPath, mainActivityCode, 'utf8');
-console.log('Patched MainActivity.java with GalleryBridgePlugin registration');
+fs.writeFileSync(path.join(pkgDir, 'MainActivity.java'), mainActivityCode, 'utf8');
+console.log('Patched MainActivity.java with Edge-to-Edge + GalleryBridgePlugin');
 
 /* 3. Patch AndroidManifest.xml with MediaStore permissions */
 const manifestPath = path.join(androidAppMain, 'AndroidManifest.xml');
@@ -58,7 +67,7 @@ if (!manifest.includes('requestLegacyExternalStorage')) {
   manifest = manifest.replace('<application', '<application android:requestLegacyExternalStorage="true"');
 }
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('Patched AndroidManifest.xml permissions');
+console.log('Patched AndroidManifest.xml');
 
 /* 4. Copy custom Gallery Frame PNG icon into Android mipmap directories */
 const icon512 = path.join(root, 'www', 'assets', 'icon-512.png');
@@ -75,5 +84,5 @@ if (fs.existsSync(icon512)) {
       }
     }
   }
-  console.log('Updated Android launcher mipmap icons');
+  console.log('Updated Android launcher icons');
 }
