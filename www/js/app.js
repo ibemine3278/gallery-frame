@@ -1309,10 +1309,13 @@
 
       heroAnimTimer = setTimeout(() => {
         if (token !== viewerToken) return;
+        /* 1-frame overlap: reveal #viewerImg underneath FIRST, then hide #heroFlightLayer on next paint -> ZERO blink! */
         modal.classList.remove('is-hero-flying');
-        cleanupHeroFlight();
-        /* Now smoothly upgrade to full resolution off-screen with zero blink! */
-        upgradeViewerToFullRes(item, token);
+        requestAnimationFrame(() => {
+          if (token !== viewerToken) return;
+          cleanupHeroFlight();
+          upgradeViewerToFullRes(item, token);
+        });
       }, 280);
     } else {
       modal.style.setProperty('--viewer-bg-alpha', '1');
@@ -1348,7 +1351,7 @@
 
     const item = state.viewerList[state.viewerIndex];
     const mediaEl = item?.type === 'video' ? $('viewerVideo') : $('viewerImg');
-    const curRect = mediaEl ? mediaEl.getBoundingClientRect() : null;
+    const rawBox = mediaEl ? mediaEl.getBoundingClientRect() : null;
     const target = item ? findVisibleTile(item.id) : null;
     const heroSrc = item ? (item.thumbUrl || (item.type === 'image' ? item.url : '')) : '';
     const layer = $('heroFlightLayer');
@@ -1375,15 +1378,29 @@
         canvas.classList.remove('is-dragging');
         canvas.style.transform = '';
       }
-      cleanupHeroFlight();
-      updateBodyScrollLock();
+      if (hiddenHeroTile) {
+        hiddenHeroTile.style.visibility = '';
+        hiddenHeroTile = null;
+      }
+      requestAnimationFrame(() => {
+        cleanupHeroFlight();
+        updateBodyScrollLock();
+      });
     };
 
-    if (target && curRect && curRect.width > 10 && curRect.height > 10 && heroSrc && layer && heroImg) {
+    if (target && rawBox && rawBox.width > 10 && rawBox.height > 10 && heroSrc && layer && heroImg) {
       heroImg.src = heroSrc;
       try { await heroImg.decode(); } catch (_) {}
       if (token !== viewerToken) return;
 
+      /* Compute the EXACT painted image rectangle inside the 100% contain box (works even mid-swipe!) */
+      const trueAspect =
+        heroImg.naturalWidth && heroImg.naturalHeight
+          ? heroImg.naturalWidth / heroImg.naturalHeight
+          : item.width && item.height
+          ? item.width / item.height
+          : 1;
+      const curRect = computeContainedRect(rawBox, trueAspect);
       const dstRect = target.rect;
       const endState = computeUniformTileTransform(curRect, dstRect);
 
@@ -1400,18 +1417,18 @@
       layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
       layer.hidden = false;
 
-      modal.classList.add('is-hero-flying', 'is-closing');
-
+      /* 1-frame overlap: hide #viewerImg only once #heroFlightLayer is painted directly on top */
       void layer.offsetWidth;
       requestAnimationFrame(() => {
         if (token !== viewerToken) return;
+        modal.classList.add('is-hero-flying', 'is-closing');
         layer.style.transition =
           'transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), clip-path 260ms cubic-bezier(0.2, 0.9, 0.25, 1)';
         layer.style.transform = endState.transform;
         layer.style.clipPath = endState.clipPath;
       });
 
-      heroAnimTimer = setTimeout(finishClose, 270);
+      heroAnimTimer = setTimeout(finishClose, 275);
     } else {
       modal.classList.add('is-closing');
       const canvas = modal.querySelector('.ios-viewer-canvas');
