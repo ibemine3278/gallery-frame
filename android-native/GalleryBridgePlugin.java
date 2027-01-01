@@ -8,6 +8,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -38,6 +41,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -70,8 +75,9 @@ import java.util.concurrent.Executors;
 )
 public class GalleryBridgePlugin extends Plugin {
 
-    /* Bounded thread pool (3 threads) prevents OOM spikes while decoding thumbnails */
+    /* Bounded thread pools prevent OOM spikes while decoding thumbnails and screen previews */
     private final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
+    private final ExecutorService previewExecutor = Executors.newFixedThreadPool(2);
 
     private boolean hasMediaReadPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -86,6 +92,7 @@ public class GalleryBridgePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         thumbExecutor.shutdownNow();
+        previewExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -336,6 +343,182 @@ public class GalleryBridgePlugin extends Plugin {
                 call.resolve(ret);
             }
         });
+    }
+
+    /**
+     * Generates & disk-caches a screen-sized, EXIF-upright JPEG preview (e.g. max 1600px)
+     * so fullscreen viewing stays fast & low-RAM; full 12-50MP original is loaded only on zoom.
+     */
+    @PluginMethod
+    public void getScreenPreview(PluginCall call) {
+        final String idStr = call.getString("id", "");
+        final String uriStr = call.getString("contentUri", "");
+        final String pathStr = call.getString("path", "");
+        final int requestedMax = call.getInt("maxDim", 1600);
+        final int maxDim = Math.max(720, Math.min(2400, requestedMax));
+
+        if (idStr == null || idStr.isEmpty() || uriStr == null || uriStr.isEmpty()) {
+            call.reject("Parameter preview tidak lengkap.");
+            return;
+        }
+
+        previewExecutor.execute(() -> {
+            Bitmap decoded = null;
+            Bitmap finalBmp = null;
+            try {
+                File previewDir = new File(getContext().getCacheDir(), "gf_previews_v1");
+                if (!previewDir.exists()) previewDir.mkdirs();
+                File outFile = new File(previewDir, idStr + "_" + maxDim + ".jpg");
+
+                if (outFile.exists() && outFile.length() > 0) {
+                    outFile.setLastModified(System.currentTimeMillis());
+                    JSObject ret = new JSObject();
+                    ret.put("previewPath", outFile.getAbsolutePath());
+                    call.resolve(ret);
+                    return;
+                }
+
+                ContentResolver resolver = getContext().getContentResolver();
+                Uri uri = Uri.parse(uriStr);
+
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream is = resolver.openInputStream(uri)) {
+                    if (is != null) BitmapFactory.decodeStream(is, null, bounds);
+                }
+
+                int rawW = bounds.outWidth;
+                int rawH = bounds.outHeight;
+                if (rawW <= 0 || rawH <= 0) {
+                    JSObject ret = new JSObject();
+                    ret.put("previewPath", "");
+                    call.resolve(ret);
+                    return;
+                }
+
+                int sampleSize = 1;
+                int longest = Math.max(rawW, rawH);
+                while ((longest / (sampleSize * 2)) >= maxDim) {
+                    sampleSize *= 2;
+                }
+
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sampleSize;
+                try (InputStream is = resolver.openInputStream(uri)) {
+                    if (is != null) decoded = BitmapFactory.decodeStream(is, null, opts);
+                }
+                if (decoded == null) {
+                    JSObject ret = new JSObject();
+                    ret.put("previewPath", "");
+                    call.resolve(ret);
+                    return;
+                }
+
+                int orientation = ExifInterface.ORIENTATION_NORMAL;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        try (InputStream is = resolver.openInputStream(uri)) {
+                            if (is != null) {
+                                ExifInterface exif = new ExifInterface(is);
+                                orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                            }
+                        }
+                    } else if (pathStr != null && !pathStr.isEmpty()) {
+                        ExifInterface exif = new ExifInterface(pathStr);
+                        orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                    }
+                } catch (Exception ignored) {}
+
+                Matrix matrix = new Matrix();
+                boolean needsMatrix = false;
+                switch (orientation) {
+                    case ExifInterface.ORIENTATION_ROTATE_90:
+                        matrix.postRotate(90f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_ROTATE_180:
+                        matrix.postRotate(180f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_ROTATE_270:
+                        matrix.postRotate(270f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                        matrix.postScale(-1f, 1f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                        matrix.postScale(1f, -1f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_TRANSPOSE:
+                        matrix.postRotate(90f);
+                        matrix.postScale(-1f, 1f);
+                        needsMatrix = true;
+                        break;
+                    case ExifInterface.ORIENTATION_TRANSVERSE:
+                        matrix.postRotate(270f);
+                        matrix.postScale(-1f, 1f);
+                        needsMatrix = true;
+                        break;
+                    default:
+                        break;
+                }
+
+                int decLong = Math.max(decoded.getWidth(), decoded.getHeight());
+                if (decLong > maxDim) {
+                    float scale = (float) maxDim / (float) decLong;
+                    matrix.postScale(scale, scale);
+                    needsMatrix = true;
+                }
+
+                if (needsMatrix) {
+                    finalBmp = Bitmap.createBitmap(decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), matrix, true);
+                    if (finalBmp != decoded) {
+                        decoded.recycle();
+                        decoded = null;
+                    }
+                } else {
+                    finalBmp = decoded;
+                    decoded = null;
+                }
+
+                File tmpFile = new File(previewDir, idStr + "_" + maxDim + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos);
+                    fos.flush();
+                }
+                if (tmpFile.exists() && tmpFile.length() > 0) {
+                    tmpFile.renameTo(outFile);
+                }
+
+                prunePreviewCache(previewDir, 60, 40);
+
+                JSObject ret = new JSObject();
+                ret.put("previewPath", outFile.exists() ? outFile.getAbsolutePath() : "");
+                call.resolve(ret);
+            } catch (Exception ex) {
+                JSObject ret = new JSObject();
+                ret.put("previewPath", "");
+                call.resolve(ret);
+            } finally {
+                if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+                if (finalBmp != null && !finalBmp.isRecycled()) finalBmp.recycle();
+            }
+        });
+    }
+
+    private void prunePreviewCache(File dir, int maxFiles, int keepFiles) {
+        try {
+            File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg"));
+            if (files == null || files.length <= maxFiles) return;
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+            int toDelete = files.length - keepFiles;
+            for (int i = 0; i < toDelete; i++) {
+                files[i].delete();
+            }
+        } catch (Exception ignored) {}
     }
 
     @PluginMethod

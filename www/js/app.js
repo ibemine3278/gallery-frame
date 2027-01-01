@@ -1139,26 +1139,80 @@
   }
 
   /* ========================================================================
-     GOOGLE PHOTOS-STYLE SHARED-ELEMENT HERO TRANSITION (Uniform-Scale FLIP + Clip-Path)
-     - Uses decoded upright naturalWidth/naturalHeight (never broken MediaStore orientation!)
-     - Uses uniform scale + clip-path inset (zero aspect-ratio squash, zero blink, straight trajectory!)
-     - Clears previous image bitmaps on close & awaits decode before display (zero stale Photo A flash!)
-     - Defers full-res 12-50MP decode until after the 270ms flight lands (silky 60fps!)
+     GPU SHARED-ELEMENT HERO TRANSITION (Fixed Frame + Pure Transform/Opacity)
+     - Single fixed-size frame (#viewerMediaFrame) matches #heroFlightLayer pixel-for-pixel (all object-fit: cover)
+     - Aspect ratio comes from decoded naturalWidth/Height first (item.width/height fallback only)
+     - Pure GPU transform mask (overflow:hidden + counter-scale) & backdrop opacity (zero clip-path/background repaint)
+     - Uses transitionend events (zero hardcoded 280/275ms setTimeout)
+     - Defers filmstrip & EXIF until after open animation lands; loads screen-sized preview first, full-res only on zoom
      ======================================================================== */
-  let heroAnimTimer = 0;
+  let activeTransitionCleanup = null;
   let hiddenHeroTile = null;
   let dragHiddenTile = null;
   let viewerToken = 0;
 
+  function waitForTransitionEnd(el, propName, fallbackMs = 420, trackAsHero = false) {
+    return new Promise((resolve) => {
+      if (!el) { resolve(); return; }
+      let done = false;
+      let timer = 0;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        el.removeEventListener('transitionend', onEnd);
+        el.removeEventListener('transitioncancel', onEnd);
+        if (trackAsHero && activeTransitionCleanup === finish) activeTransitionCleanup = null;
+        resolve();
+      };
+      const onEnd = (e) => {
+        if (e.target !== el) return;
+        if (propName && e.propertyName && e.propertyName !== propName) return;
+        finish();
+      };
+      if (trackAsHero) activeTransitionCleanup = finish;
+      el.addEventListener('transitionend', onEnd);
+      el.addEventListener('transitioncancel', onEnd);
+      timer = setTimeout(finish, fallbackMs);
+    });
+  }
+
   function getTrueAspect(item, imgEl = null) {
-    /* Prioritize ORIENTATION-corrected MediaStore width/height first so 1:1 OEM thumbnails never distort aspect! */
-    if (item && item.width > 0 && item.height > 0) {
-      return item.width / item.height;
-    }
+    /* Prioritize decoded naturalWidth/naturalHeight first so OEM double-swapped MediaStore dims never distort! */
     if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
       return imgEl.naturalWidth / imgEl.naturalHeight;
     }
+    if (item && item.width > 0 && item.height > 0) {
+      return item.width / item.height;
+    }
     return 1;
+  }
+
+  function getScreenPreviewMaxDim() {
+    const dpr = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
+    const longest = Math.max(window.innerWidth || 1080, window.innerHeight || 1920);
+    return Math.max(1080, Math.min(2400, Math.round(longest * dpr)));
+  }
+
+  function setViewerBackdropOpacity(alpha, dragging = false) {
+    const modal = $('viewerModal');
+    const backdrop = $('viewerBackdrop');
+    if (modal) modal.classList.toggle('is-dragging-bg', Boolean(dragging));
+    if (backdrop) backdrop.style.opacity = String(alpha);
+  }
+
+  function sizeViewerMediaFrame(aspect, stageRect = null) {
+    const frame = $('viewerMediaFrame');
+    const stage = $('viewerStage');
+    if (!frame || !stage) return null;
+    const rect = stageRect || stage.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const safeAspect = aspect > 0 && Number.isFinite(aspect) ? aspect : 1;
+    state.viewerAspect = safeAspect;
+    const dst = computeContainedRect(rect, safeAspect);
+    frame.style.width = `${dst.width}px`;
+    frame.style.height = `${dst.height}px`;
+    return dst;
   }
 
   function getActiveGridRoot() {
@@ -1226,37 +1280,43 @@
     };
   }
 
-  /* Computes uniform scale + symmetric clip-path inset so a rect of ANY aspect ratio
-     matches a 1:1 grid tile pixel-for-pixel with ZERO stretching or distortion. */
-  function computeUniformTileTransform(fullRect, tileRect) {
+  /* Computes pure GPU transform mask (overflow:hidden outer + counter-scaled inner img)
+     so a fixed-aspect frame matches any 1:1 grid tile pixel-for-pixel with ZERO clip-path repaint! */
+  function computeMaskTransform(fullRect, tileRect) {
     const fw = Math.max(1, fullRect.width);
     const fh = Math.max(1, fullRect.height);
     const tw = Math.max(1, tileRect.width);
     const th = Math.max(1, tileRect.height);
-    const scale = Math.max(tw / fw, th / fh);
+    const sx = tw / fw;
+    const sy = th / fh;
+    const coverScale = Math.max(sx, sy);
+    const invX = coverScale / sx;
+    const invY = coverScale / sy;
     const dx = tileRect.left + tw / 2 - (fullRect.left + fw / 2);
     const dy = tileRect.top + th / 2 - (fullRect.top + fh / 2);
-    const cropX = Math.max(0, (fw - tw / scale) / 2);
-    const cropY = Math.max(0, (fh - th / scale) / 2);
-    const rad = Math.max(0, 4 / scale);
     return {
-      transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
-      clipPath: `inset(${cropY.toFixed(1)}px ${cropX.toFixed(1)}px ${cropY.toFixed(1)}px ${cropX.toFixed(1)}px round ${rad.toFixed(1)}px)`
+      layerTransform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+      imgTransform: `scale(${invX.toFixed(4)}, ${invY.toFixed(4)})`
     };
   }
 
   function cleanupHeroFlight() {
-    clearTimeout(heroAnimTimer);
+    if (activeTransitionCleanup) {
+      const fn = activeTransitionCleanup;
+      activeTransitionCleanup = null;
+      fn();
+    }
     const layer = $('heroFlightLayer');
     const heroImg = $('heroFlightImg');
     if (layer) {
       layer.hidden = true;
       layer.style.transition = '';
       layer.style.transform = '';
-      layer.style.clipPath = '';
       layer.style.opacity = '';
     }
     if (heroImg) {
+      heroImg.style.transition = '';
+      heroImg.style.transform = '';
       heroImg.src = EMPTY_PIXEL;
     }
     if (hiddenHeroTile) {
@@ -1282,21 +1342,27 @@
     $('viewerExifSheet').hidden = true;
     const modal = $('viewerModal');
     const canvas = modal.querySelector('.ios-viewer-canvas');
+    const frame = $('viewerMediaFrame');
     const vImg = $('viewerImg');
     const vHiRes = $('viewerImgHiRes');
     const vVid = $('viewerVideo');
 
     /* Wipe any previous image bitmaps immediately so Photo A can NEVER flash when opening Photo B */
+    vImg.style.visibility = '';
     vImg.src = EMPTY_PIXEL;
     if (vHiRes) {
       vHiRes.classList.remove('is-loaded');
+      vHiRes.dataset.resTier = '';
       vHiRes.src = EMPTY_PIXEL;
       vHiRes.hidden = true;
+    }
+    if (frame) {
+      frame.style.transform = 'scale(1)';
     }
     vVid.pause();
     vVid.removeAttribute('src');
 
-    modal.classList.remove('is-closing', 'is-immersive');
+    modal.classList.remove('is-closing', 'is-immersive', 'is-dragging-bg');
     if (canvas) {
       canvas.classList.remove('is-dragging');
       canvas.style.transform = '';
@@ -1313,16 +1379,26 @@
 
       const trueAspect = getTrueAspect(item, heroImg.naturalWidth ? heroImg : srcImgEl);
 
-      modal.style.setProperty('--viewer-bg-alpha', '0');
+      setViewerBackdropOpacity(0, true);
       modal.classList.add('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
 
-      renderViewerItem({ deferFullImage: true, openToken: token, instantFilmstrip: true });
+      /* Run lightweight media setup ONLY; defer filmstrip, EXIF, and screen preview until transitionend! */
+      renderViewerItem({
+        deferFullImage: true,
+        deferFilmstrip: true,
+        deferExif: true,
+        openToken: token,
+        instantFilmstrip: true,
+        knownAspect: trueAspect
+      });
 
       const stageRect = $('viewerStage').getBoundingClientRect();
-      const dstRect = computeContainedRect(stageRect, trueAspect);
-      const startState = computeUniformTileTransform(dstRect, srcRect);
+      const dstRect = item.type === 'image'
+        ? (sizeViewerMediaFrame(trueAspect, stageRect) || computeContainedRect(stageRect, trueAspect))
+        : computeContainedRect(stageRect, trueAspect);
+      const startState = computeMaskTransform(dstRect, srcRect);
 
       hiddenHeroTile = found.tile;
       hiddenHeroTile.style.visibility = 'hidden';
@@ -1333,69 +1409,123 @@
       layer.style.width = `${dstRect.width}px`;
       layer.style.height = `${dstRect.height}px`;
       layer.style.opacity = '1';
-      layer.style.transform = startState.transform;
-      layer.style.clipPath = startState.clipPath;
+      layer.style.transform = startState.layerTransform;
+      heroImg.style.transition = 'none';
+      heroImg.style.transform = startState.imgTransform;
       layer.hidden = false;
 
       void layer.offsetWidth;
-      requestAnimationFrame(() => {
-        if (token !== viewerToken) return;
-        modal.style.setProperty('--viewer-bg-alpha', '1');
-        modal.classList.remove('is-chrome-hidden');
-        layer.style.transition =
-          'transform 270ms cubic-bezier(0.2, 0.9, 0.25, 1), clip-path 270ms cubic-bezier(0.2, 0.9, 0.25, 1)';
-        layer.style.transform = 'translate3d(0, 0, 0) scale(1)';
-        layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
-      });
+      await new Promise((r) => requestAnimationFrame(r));
+      if (token !== viewerToken) return;
 
-      heroAnimTimer = setTimeout(async () => {
+      setViewerBackdropOpacity(1, false);
+      modal.classList.remove('is-chrome-hidden');
+      const flightCurve = 'transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+      layer.style.transition = flightCurve;
+      heroImg.style.transition = flightCurve;
+      layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      heroImg.style.transform = 'scale(1, 1)';
+
+      await waitForTransitionEnd(layer, 'transform', 420, true);
+      if (token !== viewerToken) return;
+
+      /* Ensure #viewerImg is decoded before revealing underneath -> mathematically zero blink! */
+      if (item.type === 'image') {
+        try { await vImg.decode(); } catch (_) {}
         if (token !== viewerToken) return;
-        /* Ensure #viewerImg is decoded before revealing underneath -> mathematically zero blink! */
-        if (item.type === 'image') {
-          try { await vImg.decode(); } catch (_) {}
-          if (token !== viewerToken) return;
-        }
-        modal.classList.remove('is-hero-flying');
-        requestAnimationFrame(() => {
-          if (token !== viewerToken) return;
-          cleanupHeroFlight();
-          upgradeViewerToFullRes(item, token);
+      }
+      modal.classList.remove('is-hero-flying');
+      await new Promise((r) => requestAnimationFrame(r));
+      if (token !== viewerToken) return;
+
+      cleanupHeroFlight();
+
+      /* Animation finished: now render filmstrip, load screen-sized preview, and read EXIF */
+      renderViewerFilmstrip(true);
+      if (item.type === 'image') {
+        upgradeViewerImage(item, token, { fullRes: false });
+      }
+      if (!window.GFStorage.isNativeAndroid() || !$('viewerExifSheet').hidden) {
+        populateExifReaderData(item).then(() => {
+          if (token === viewerToken) $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
         });
-      }, 280);
+      }
     } else {
-      modal.style.setProperty('--viewer-bg-alpha', '1');
+      setViewerBackdropOpacity(1, false);
       modal.classList.remove('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
-      renderViewerItem({ deferFullImage: false, openToken: token, instantFilmstrip: true });
+      renderViewerItem({ deferFullImage: false, deferFilmstrip: false, deferExif: false, openToken: token, instantFilmstrip: true });
     }
   }
 
-  /* Two-layer HiRes crossfade: decodes full-res into #viewerImgHiRes on top of #viewerImg,
-     then fades opacity 0 -> 1 cleanly so the photo NEVER goes blank or blinks! */
-  async function upgradeViewerToFullRes(item, token) {
+  /* Two-layer HiRes crossfade:
+     - Default (fullRes=false): loads fast Android screen-sized preview, crossfades in, then hides #viewerImg underneath
+     - On Zoom (fullRes=true): pre-decodes original full-res offscreen and swaps seamlessly with zero blank frame! */
+  async function upgradeViewerImage(item, token, { fullRes = false } = {}) {
     const hiRes = $('viewerImgHiRes');
-    if (!hiRes || !item || item.type !== 'image' || !item.url) return;
+    const vImg = $('viewerImg');
+    if (!hiRes || !item || item.type !== 'image') return;
     if (token !== viewerToken || $('viewerModal').hidden) return;
     const cur = state.viewerList[state.viewerIndex];
     if (!cur || cur.id !== item.id) return;
 
+    if (fullRes) {
+      if (!item.url || hiRes.dataset.resTier === 'full') return;
+      const pre = new Image();
+      pre.src = item.url;
+      try { await pre.decode(); } catch (_) { return; }
+      if (token !== viewerToken || $('viewerModal').hidden) return;
+      const stillCur = state.viewerList[state.viewerIndex];
+      if (!stillCur || stillCur.id !== item.id) return;
+
+      if (pre.naturalWidth > 0 && pre.naturalHeight > 0) {
+        sizeViewerMediaFrame(pre.naturalWidth / pre.naturalHeight);
+      }
+      hiRes.src = item.url;
+      hiRes.hidden = false;
+      hiRes.dataset.resTier = 'full';
+      hiRes.classList.add('is-loaded');
+      if (vImg) vImg.style.visibility = 'hidden';
+      return;
+    }
+
+    const targetUrl = await window.GFStorage.resolveScreenPreview(item, getScreenPreviewMaxDim());
+    if (!targetUrl || token !== viewerToken || $('viewerModal').hidden) return;
+    const stillCur1 = state.viewerList[state.viewerIndex];
+    if (!stillCur1 || stillCur1.id !== item.id) return;
+
     hiRes.classList.remove('is-loaded');
     hiRes.hidden = false;
-    hiRes.src = item.url;
+    hiRes.src = targetUrl;
     try { await hiRes.decode(); } catch (_) { return; }
     if (token !== viewerToken || $('viewerModal').hidden) return;
-    const stillCur = state.viewerList[state.viewerIndex];
-    if (!stillCur || stillCur.id !== item.id) return;
+    const stillCur2 = state.viewerList[state.viewerIndex];
+    if (!stillCur2 || stillCur2.id !== item.id) return;
 
-    /* Sync true upright dimensions if MediaStore lacked them */
-    if (hiRes.naturalWidth > 0 && hiRes.naturalHeight > 0 && (!item.width || !item.height)) {
-      item.width = hiRes.naturalWidth;
-      item.height = hiRes.naturalHeight;
+    /* Sync fixed frame to true decoded aspect before revealing HiRes */
+    if (hiRes.naturalWidth > 0 && hiRes.naturalHeight > 0) {
+      const decodedAspect = hiRes.naturalWidth / hiRes.naturalHeight;
+      if (!state.viewerAspect || Math.abs(decodedAspect - state.viewerAspect) > 0.015) {
+        sizeViewerMediaFrame(decodedAspect);
+      }
+      if (!item.width || !item.height) {
+        item.width = hiRes.naturalWidth;
+        item.height = hiRes.naturalHeight;
+      }
     }
-    requestAnimationFrame(() => {
-      if (token === viewerToken) hiRes.classList.add('is-loaded');
-    });
+
+    hiRes.dataset.resTier = targetUrl === item.url ? 'full' : 'screen';
+    await new Promise((r) => requestAnimationFrame(r));
+    if (token !== viewerToken) return;
+    hiRes.classList.add('is-loaded');
+
+    /* Hide base #viewerImg once HiRes finishes fading in */
+    await waitForTransitionEnd(hiRes, 'opacity', 260);
+    if (token !== viewerToken || $('viewerModal').hidden) return;
+    if (vImg && hiRes.classList.contains('is-loaded')) {
+      vImg.style.visibility = 'hidden';
+    }
   }
 
   async function closeViewer() {
@@ -1405,36 +1535,45 @@
     cleanupHeroFlight();
 
     const item = state.viewerList[state.viewerIndex];
+    const frame = $('viewerMediaFrame');
     const hiRes = $('viewerImgHiRes');
-    const mediaEl = item?.type === 'video' ? $('viewerVideo') : (hiRes && hiRes.classList.contains('is-loaded') ? hiRes : $('viewerImg'));
-    const rawBox = mediaEl ? mediaEl.getBoundingClientRect() : null;
+    const vImg = $('viewerImg');
+    const vid = $('viewerVideo');
+    const mediaEl = item?.type === 'video' ? vid : (hiRes && hiRes.classList.contains('is-loaded') ? hiRes : vImg);
+    const rawBox = item?.type === 'image' && frame && !frame.hidden
+      ? frame.getBoundingClientRect()
+      : (mediaEl ? mediaEl.getBoundingClientRect() : null);
     const target = item ? findVisibleTile(item.id, { scrollIfMissing: true }) : null;
-    const heroSrc = item ? (item.thumbUrl || (item.type === 'image' ? item.url : '')) : '';
+    const heroSrc = item ? (item.thumbUrl || item.previewUrl || (item.type === 'image' ? item.url : '')) : '';
     const layer = $('heroFlightLayer');
     const heroImg = $('heroFlightImg');
 
-    const vid = $('viewerVideo');
     if (vid) vid.pause();
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
 
     const finishClose = () => {
       if (vid) vid.removeAttribute('src');
-      /* Release full-resolution 12-50MP bitmaps from WebView RAM immediately! */
-      const img = $('viewerImg');
-      if (img) {
-        img.src = EMPTY_PIXEL;
-        img.removeAttribute('src');
+      /* Release full-resolution bitmaps from WebView RAM immediately! */
+      if (vImg) {
+        vImg.style.visibility = '';
+        vImg.src = EMPTY_PIXEL;
+        vImg.removeAttribute('src');
       }
       if (hiRes) {
         hiRes.classList.remove('is-loaded');
+        hiRes.dataset.resTier = '';
         hiRes.src = EMPTY_PIXEL;
         hiRes.removeAttribute('src');
         hiRes.hidden = true;
       }
+      if (frame) {
+        frame.hidden = true;
+        frame.style.transform = 'scale(1)';
+      }
       modal.hidden = true;
-      modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden', 'is-immersive');
-      modal.style.setProperty('--viewer-bg-alpha', '1');
+      modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden', 'is-immersive', 'is-dragging-bg');
+      setViewerBackdropOpacity(1, false);
       const canvas = modal.querySelector('.ios-viewer-canvas');
       if (canvas) {
         canvas.classList.remove('is-dragging');
@@ -1460,9 +1599,9 @@
       if (token !== viewerToken) return;
 
       const trueAspect = getTrueAspect(item, mediaEl && mediaEl.naturalWidth ? mediaEl : heroImg);
-      const curRect = computeContainedRect(rawBox, trueAspect);
+      const curRect = item.type === 'image' ? rawBox : computeContainedRect(rawBox, trueAspect);
       const dstRect = target.rect;
-      const endState = computeUniformTileTransform(curRect, dstRect);
+      const endState = computeMaskTransform(curRect, dstRect);
 
       if (dragHiddenTile && dragHiddenTile !== target.tile) {
         dragHiddenTile.style.visibility = '';
@@ -1477,29 +1616,37 @@
       layer.style.width = `${curRect.width}px`;
       layer.style.height = `${curRect.height}px`;
       layer.style.opacity = '1';
-      layer.style.transform = 'translate3d(0, 0, 0) scale(1)';
-      layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
+      layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      heroImg.style.transition = 'none';
+      heroImg.style.transform = 'scale(1, 1)';
       layer.hidden = false;
 
       void layer.offsetWidth;
-      requestAnimationFrame(() => {
-        if (token !== viewerToken) return;
-        modal.classList.add('is-hero-flying', 'is-closing');
-        layer.style.transition =
-          'transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), clip-path 260ms cubic-bezier(0.2, 0.9, 0.25, 1)';
-        layer.style.transform = endState.transform;
-        layer.style.clipPath = endState.clipPath;
-      });
+      await new Promise((r) => requestAnimationFrame(r));
+      if (token !== viewerToken) return;
 
-      heroAnimTimer = setTimeout(finishClose, 275);
+      modal.classList.remove('is-dragging-bg');
+      modal.classList.add('is-hero-flying', 'is-closing');
+      const flightCurve = 'transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+      layer.style.transition = flightCurve;
+      heroImg.style.transition = flightCurve;
+      layer.style.transform = endState.layerTransform;
+      heroImg.style.transform = endState.imgTransform;
+
+      await waitForTransitionEnd(layer, 'transform', 420, true);
+      if (token !== viewerToken) return;
+      finishClose();
     } else {
+      modal.classList.remove('is-dragging-bg');
       modal.classList.add('is-closing');
       const canvas = modal.querySelector('.ios-viewer-canvas');
       if (canvas) {
         canvas.classList.remove('is-dragging');
         canvas.style.transform = 'translate3d(0, 52px, 0) scale(0.88)';
       }
-      heroAnimTimer = setTimeout(finishClose, 220);
+      await waitForTransitionEnd($('viewerBackdrop'), 'opacity', 320);
+      if (token !== viewerToken) return;
+      finishClose();
     }
   }
 
@@ -1545,7 +1692,14 @@
     });
   }
 
-  async function renderViewerItem({ deferFullImage = false, openToken = null, instantFilmstrip = false } = {}) {
+  async function renderViewerItem({
+    deferFullImage = false,
+    deferFilmstrip = false,
+    deferExif = false,
+    openToken = null,
+    instantFilmstrip = false,
+    knownAspect = null
+  } = {}) {
     const item = state.viewerList[state.viewerIndex];
     if (!item) {
       closeViewer();
@@ -1578,21 +1732,23 @@
     $('btnViewerNext').hidden = state.viewerIndex >= state.viewerList.length - 1;
     $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
 
+    const frame = $('viewerMediaFrame');
     const img = $('viewerImg');
     const hiRes = $('viewerImgHiRes');
     const vid = $('viewerVideo');
     const vCtrl = $('videoControls');
-    img.style.transform = 'scale(1)';
+    if (frame) frame.style.transform = 'scale(1)';
+    img.style.visibility = '';
     if (hiRes) {
-      hiRes.style.transform = 'scale(1)';
       hiRes.classList.remove('is-loaded');
+      hiRes.dataset.resTier = '';
       hiRes.src = EMPTY_PIXEL;
       hiRes.hidden = true;
     }
     vid.style.transform = 'scale(1)';
 
     if (item.type === 'video') {
-      img.hidden = true;
+      if (frame) frame.hidden = true;
       img.src = EMPTY_PIXEL;
       vid.hidden = false;
       vCtrl.hidden = false;
@@ -1606,19 +1762,31 @@
       vid.removeAttribute('src');
       vid.hidden = true;
       vCtrl.hidden = true;
-      img.hidden = false;
+      if (frame) frame.hidden = false;
       const quickSrc = item.thumbUrl || item.url;
       img.src = quickSrc;
-      if (!deferFullImage && item.thumbUrl && item.url !== item.thumbUrl) {
-        upgradeViewerToFullRes(item, token);
+      sizeViewerMediaFrame(knownAspect || getTrueAspect(item));
+
+      if (!knownAspect) {
+        img.decode().then(() => {
+          if (token === viewerToken && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            sizeViewerMediaFrame(img.naturalWidth / img.naturalHeight);
+          }
+        }).catch(() => {});
+      }
+
+      if (!deferFullImage) {
+        upgradeViewerImage(item, token, { fullRes: false });
       }
     }
 
-    renderViewerFilmstrip(instantFilmstrip);
+    if (!deferFilmstrip) {
+      renderViewerFilmstrip(instantFilmstrip);
+    }
 
-    if (!window.GFStorage.isNativeAndroid() || !$('viewerExifSheet').hidden) {
+    if (!deferExif && (!window.GFStorage.isNativeAndroid() || !$('viewerExifSheet').hidden)) {
       await populateExifReaderData(item);
-      $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
+      if (token === viewerToken) $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
     }
   }
 
@@ -1791,11 +1959,19 @@
       const curItem = state.viewerList[state.viewerIndex];
       if (!curItem || curItem.type !== 'image') return;
       state.viewerZoom = state.viewerZoom === 1 ? 2.2 : 1;
-      const tf = `scale(${state.viewerZoom})`;
-      $('viewerImg').style.transform = tf;
-      const hiRes = $('viewerImgHiRes');
-      if (hiRes) hiRes.style.transform = tf;
+      const frame = $('viewerMediaFrame');
+      if (frame) frame.style.transform = `scale(${state.viewerZoom})`;
+      if (state.viewerZoom > 1) {
+        /* Load full original resolution ONLY when user zooms in! */
+        upgradeViewerImage(curItem, viewerToken, { fullRes: true });
+      }
     }
+
+    window.addEventListener('resize', () => {
+      if (!$('viewerModal').hidden && state.viewerAspect) {
+        sizeViewerMediaFrame(state.viewerAspect);
+      }
+    }, { passive: true });
 
     function restoreDragHiddenTile() {
       if (dragHiddenTile) {
@@ -1867,7 +2043,7 @@
           const followX = dx * 0.35;
           canvas.style.transform = `translate3d(${followX.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
           const bgAlpha = Math.max(0.15, 1 - dy / 340);
-          modal.style.setProperty('--viewer-bg-alpha', bgAlpha.toFixed(3));
+          setViewerBackdropOpacity(bgAlpha.toFixed(3), true);
         } else {
           restoreDragHiddenTile();
           canvas.style.transform = `translate3d(0, ${(dy * 0.32).toFixed(1)}px, 0)`;
@@ -1917,13 +2093,13 @@
         } else if (dy < -48 || (dy < -24 && vy > 0.45)) {
           restoreDragHiddenTile();
           canvas.style.transform = 'translate3d(0, 0, 0)';
-          modal.style.setProperty('--viewer-bg-alpha', '1');
+          setViewerBackdropOpacity(1, false);
           modal.classList.remove('is-chrome-hidden');
           openViewerExifSheet();
         } else {
           restoreDragHiddenTile();
           canvas.style.transform = 'translate3d(0, 0, 0)';
-          modal.style.setProperty('--viewer-bg-alpha', '1');
+          setViewerBackdropOpacity(1, false);
           modal.classList.remove('is-chrome-hidden');
         }
       }
@@ -1937,7 +2113,7 @@
       restoreDragHiddenTile();
       canvas.classList.remove('is-dragging');
       canvas.style.transform = 'translate3d(0, 0, 0)';
-      modal.style.setProperty('--viewer-bg-alpha', '1');
+      setViewerBackdropOpacity(1, false);
       modal.classList.remove('is-chrome-hidden');
     }, { passive: true });
 

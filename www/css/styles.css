@@ -1423,11 +1423,24 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background-color: rgba(var(--viewer-rgb), var(--viewer-bg-alpha, 1));
+  background: transparent;
   overflow: hidden;
   overscroll-behavior: none;
-  will-change: opacity, background-color;
-  transition: background-color 0.24s var(--ease-ios), opacity 0.22s var(--ease-ios);
+}
+
+.ios-viewer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-color: rgb(var(--viewer-rgb));
+  opacity: 1;
+  pointer-events: none;
+  will-change: opacity;
+  transition: opacity 0.24s var(--ease-ios);
+}
+
+.ios-viewer.is-dragging-bg .ios-viewer-backdrop {
+  transition: none !important;
 }
 
 .ios-viewer.is-hero-flying .ios-viewer-canvas {
@@ -1458,8 +1471,11 @@ textarea {
 }
 
 .ios-viewer.is-closing {
-  background-color: rgba(var(--viewer-rgb), 0) !important;
   pointer-events: none;
+}
+
+.ios-viewer.is-closing .ios-viewer-backdrop {
+  opacity: 0 !important;
 }
 
 .ios-viewer.is-closing .ios-viewer-top,
@@ -1471,13 +1487,13 @@ textarea {
   visibility: hidden !important;
 }
 
-/* Shared-Element Hero Flight Layer (Google Photos / iOS Photos Uniform-Scale FLIP) */
+/* Shared-Element Hero Flight Layer (Pure GPU Transform Mask — Zero clip-path!) */
 .ios-hero-flight {
   position: fixed;
   z-index: 80;
   pointer-events: none;
   overflow: hidden;
-  will-change: transform, clip-path, opacity;
+  will-change: transform, opacity;
   transform-origin: center center;
   backface-visibility: hidden;
 }
@@ -1487,6 +1503,9 @@ textarea {
   height: 100%;
   object-fit: cover;
   display: block;
+  will-change: transform;
+  transform-origin: center center;
+  backface-visibility: hidden;
 }
 
 .ios-viewer-top {
@@ -1598,6 +1617,7 @@ textarea {
 .ios-viewer-stage {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1620,7 +1640,39 @@ textarea {
   transition: none !important;
 }
 
-.ios-viewer-img,
+/* Fixed-Size Media Frame: identical dimensions & object-fit: cover as #heroFlightLayer! */
+.ios-viewer-frame {
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+  will-change: transform;
+  transform-origin: center center;
+  transition: transform 0.2s var(--ease-ios);
+}
+
+.ios-viewer-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ios-viewer-img-hires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.ios-viewer-img-hires.is-loaded {
+  opacity: 1;
+}
+
 .ios-viewer-video {
   width: 100%;
   height: 100%;
@@ -1629,18 +1681,6 @@ textarea {
   object-fit: contain;
   display: block;
   transition: transform 0.2s var(--ease-ios);
-}
-
-.ios-viewer-img-hires {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 0.18s ease, transform 0.2s var(--ease-ios);
-  pointer-events: none;
-}
-
-.ios-viewer-img-hires.is-loaded {
-  opacity: 1;
 }
 
 .ios-varrow {

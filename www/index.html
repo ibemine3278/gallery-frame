@@ -19,7 +19,7 @@
   <link rel="icon" href="assets/icon-192.png" type="image/png" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="css/styles.css?v=9" />
+  <link rel="stylesheet" href="css/styles.css?v=10" />
 </head>
 
 <body>
@@ -317,6 +317,9 @@
        - Bottom: Thumbnail Filmstrip + ( Share ) [ Heart | Info | Edit EXIF ] ( Trash )
        ==================================================================== -->
   <div class="ios-viewer" id="viewerModal" hidden>
+    <!-- GPU Opacity-Only Backdrop Layer (Zero background-color repaint!) -->
+    <div class="ios-viewer-backdrop" id="viewerBackdrop" aria-hidden="true"></div>
+
     <!-- Top Floating Liquid Glass Bar -->
     <div class="ios-viewer-top">
       <button type="button" class="ios-vcircle-btn" id="btnViewerClose" aria-label="Kembali">
@@ -366,8 +369,10 @@
       </button>
 
       <div class="ios-viewer-canvas">
-        <img id="viewerImg" class="ios-viewer-img" alt="" hidden />
-        <img id="viewerImgHiRes" class="ios-viewer-img ios-viewer-img-hires" alt="" hidden />
+        <div class="ios-viewer-frame" id="viewerMediaFrame" hidden>
+          <img id="viewerImg" class="ios-viewer-img" alt="" />
+          <img id="viewerImgHiRes" class="ios-viewer-img ios-viewer-img-hires" alt="" hidden />
+        </div>
         <video id="viewerVideo" class="ios-viewer-video" playsinline preload="metadata" hidden></video>
       </div>
 
@@ -676,12 +681,12 @@
   <script src="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.js"></script>
 
   <!-- App Scripts -->
-  <script src="js/icons.js?v=9"></script>
-  <script src="js/device-templates.js?v=9"></script>
-  <script src="js/hdr.js?v=9"></script>
-  <script src="js/exif-engine.js?v=9"></script>
-  <script src="js/storage-bridge.js?v=9"></script>
-  <script src="js/app.js?v=9"></script>
+  <script src="js/icons.js?v=10"></script>
+  <script src="js/device-templates.js?v=10"></script>
+  <script src="js/hdr.js?v=10"></script>
+  <script src="js/exif-engine.js?v=10"></script>
+  <script src="js/storage-bridge.js?v=10"></script>
+  <script src="js/app.js?v=10"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       window.addEventListener('load', function () {

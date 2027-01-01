@@ -704,10 +704,45 @@
     return p;
   }
 
+  /* ---- Native Screen-Sized Preview Resolver (Fast Fullscreen View; Full-Res Only On Zoom!) ---- */
+  const previewPending = new Map();
+
+  function resolveScreenPreview(item, maxDim = 1600) {
+    if (!item || item.type !== 'image') return Promise.resolve('');
+    if (item.previewUrl) return Promise.resolve(item.previewUrl);
+    if (item.source !== 'android' || !getNativePlugin()) {
+      return Promise.resolve(item.url || '');
+    }
+    if (previewPending.has(item.id)) return previewPending.get(item.id);
+
+    const safeMax = Math.max(720, Math.min(2400, Math.round(Number(maxDim) || 1600)));
+    const p = (async () => {
+      try {
+        const res = await getNativePlugin().getScreenPreview({
+          id: item.nativeId,
+          contentUri: item.contentUri,
+          path: item.path || '',
+          maxDim: safeMax
+        });
+        if (res?.previewPath && window.Capacitor.convertFileSrc) {
+          item.previewUrl = window.Capacitor.convertFileSrc(res.previewPath);
+          return item.previewUrl;
+        }
+      } catch (_) {}
+      return item.url || '';
+    })().finally(() => {
+      previewPending.delete(item.id);
+    });
+
+    previewPending.set(item.id, p);
+    return p;
+  }
+
   window.GFStorage = {
     isNativeAndroid,
     syncSystemChrome,
     resolveThumbnail,
+    resolveScreenPreview,
     loadPrefs,
     savePrefs,
     scanAllMedia,
