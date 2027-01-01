@@ -415,7 +415,7 @@ textarea {
 .date-group {
   margin-bottom: 18px;
   content-visibility: auto;
-  contain-intrinsic-size: 1px 220px;
+  contain-intrinsic-size: auto 220px;
 }
 
 .date-group-head {
@@ -1424,9 +1424,7 @@ textarea {
   inset: 0;
   z-index: 70;
   background-color: rgba(var(--viewer-rgb), var(--viewer-bg-alpha, 1));
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  overflow: hidden;
   overscroll-behavior: none;
   will-change: opacity, background-color;
   transition: background-color 0.24s var(--ease-ios), opacity 0.22s var(--ease-ios);
@@ -1438,15 +1436,25 @@ textarea {
 
 .ios-viewer.is-chrome-hidden .ios-viewer-top,
 .ios-viewer.is-chrome-hidden .ios-viewer-footer,
-.ios-viewer.is-chrome-hidden .ios-viewer-badge-row {
+.ios-viewer.is-chrome-hidden .ios-viewer-badge-row,
+.ios-viewer.is-chrome-hidden .ios-video-bar,
+.ios-viewer.is-chrome-hidden .ios-varrow,
+.ios-viewer.is-immersive .ios-viewer-top,
+.ios-viewer.is-immersive .ios-viewer-footer,
+.ios-viewer.is-immersive .ios-viewer-badge-row,
+.ios-viewer.is-immersive .ios-video-bar,
+.ios-viewer.is-immersive .ios-varrow {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
 .ios-viewer-top,
 .ios-viewer-footer,
-.ios-viewer-badge-row {
-  transition: opacity 0.2s var(--ease-ios);
+.ios-viewer-badge-row,
+.ios-video-bar,
+.ios-varrow {
+  transition: opacity 0.22s var(--ease-ios), visibility 0.22s var(--ease-ios);
 }
 
 .ios-viewer.is-closing {
@@ -1456,8 +1464,11 @@ textarea {
 
 .ios-viewer.is-closing .ios-viewer-top,
 .ios-viewer.is-closing .ios-viewer-footer,
-.ios-viewer.is-closing .ios-viewer-badge-row {
+.ios-viewer.is-closing .ios-viewer-badge-row,
+.ios-viewer.is-closing .ios-video-bar,
+.ios-viewer.is-closing .ios-varrow {
   opacity: 0 !important;
+  visibility: hidden !important;
 }
 
 /* Shared-Element Hero Flight Layer (Google Photos / iOS Photos Uniform-Scale FLIP) */
@@ -1585,9 +1596,8 @@ textarea {
 }
 
 .ios-viewer-stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1596,6 +1606,7 @@ textarea {
 }
 
 .ios-viewer-canvas {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -1618,6 +1629,18 @@ textarea {
   object-fit: contain;
   display: block;
   transition: transform 0.2s var(--ease-ios);
+}
+
+.ios-viewer-img-hires {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.18s ease, transform 0.2s var(--ease-ios);
+  pointer-events: none;
+}
+
+.ios-viewer-img-hires.is-loaded {
+  opacity: 1;
 }
 
 .ios-varrow {
@@ -1647,13 +1670,13 @@ textarea {
   }
 }
 
-/* Apple iOS 26 Floating Video Scrubber Pill (Right above Filmstrip) */
+/* Apple iOS 26 Floating Video Scrubber Pill (Positioned cleanly above floating footer!) */
 .ios-video-bar {
   position: absolute;
-  bottom: 12px;
+  bottom: calc(132px + var(--safe-bottom));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 8;
+  z-index: 10;
   width: min(360px, calc(100vw - 36px));
   height: 44px;
   padding: 0 14px;
@@ -1689,24 +1712,29 @@ textarea {
   font-weight: 650;
 }
 
-/* Bottom Footer: Filmstrip Scrubber + Apple 3-Part Glass Action Controls */
+/* Bottom Floating Overlay Footer: Filmstrip Scrubber + Apple 3-Part Glass Action Controls */
 .ios-viewer-footer {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 9;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 8px 0 calc(16px + var(--safe-bottom));
+  padding: 12px 0 calc(16px + var(--safe-bottom));
   background: linear-gradient(to top, var(--header-fade-top) 0%, transparent 100%);
+  pointer-events: none;
 }
 
 .ios-filmstrip {
+  pointer-events: auto;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 3px;
   height: 44px;
-  padding: 0 16px;
+  padding: 0 calc(50% - 24px);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1744,6 +1772,7 @@ textarea {
 }
 
 .ios-viewer-bottom {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;

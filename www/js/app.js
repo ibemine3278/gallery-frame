@@ -1147,17 +1147,63 @@
      ======================================================================== */
   let heroAnimTimer = 0;
   let hiddenHeroTile = null;
+  let dragHiddenTile = null;
   let viewerToken = 0;
 
-  function findVisibleTile(itemId) {
+  function getTrueAspect(item, imgEl = null) {
+    /* Prioritize ORIENTATION-corrected MediaStore width/height first so 1:1 OEM thumbnails never distort aspect! */
+    if (item && item.width > 0 && item.height > 0) {
+      return item.width / item.height;
+    }
+    if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+      return imgEl.naturalWidth / imgEl.naturalHeight;
+    }
+    return 1;
+  }
+
+  function getActiveGridRoot() {
+    if (!$('searchSheet').hidden) return $('searchResultsContainer');
+    if (state.tab === 'collections') return $('collectionDetailView').hidden ? $('collectionsHomeView') : $('collectionDetailGrid');
+    if (state.tab === 'creative') return $('creativePhotosView').hidden ? $('creativeFoldersView') : $('creativeGridContainer');
+    return $('photosTimelineContainer');
+  }
+
+  function findVisibleTile(itemId, { scrollIfMissing = false } = {}) {
     if (!itemId) return null;
     const selector = `.media-tile[data-item-id="${CSS.escape(itemId)}"]`;
-    const candidates = [...document.querySelectorAll(selector)];
-    for (const tile of candidates) {
-      const r = tile.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
-        return { tile, rect: r };
+    const activeRoot = getActiveGridRoot();
+    let tile = activeRoot ? activeRoot.querySelector(selector) : null;
+
+    /* If user swiped far ahead in Tab Foto beyond current rendered photosLimit, render up to that item */
+    if (!tile && scrollIfMissing && state.tab === 'photos' && $('searchSheet').hidden) {
+      const allPhotoItems = getPhotoTabItems();
+      const idx = allPhotoItems.findIndex((x) => x.id === itemId);
+      if (idx >= state.photosLimit) {
+        state.photosLimit = Math.min(allPhotoItems.length, idx + 30);
+        renderPhotosTab(true);
+        tile = activeRoot ? activeRoot.querySelector(selector) : null;
       }
+    }
+
+    if (!tile) {
+      const candidates = [...document.querySelectorAll(selector)];
+      for (const c of candidates) {
+        const r = c.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+          return { tile: c, rect: r };
+        }
+      }
+      return null;
+    }
+
+    let r = tile.getBoundingClientRect();
+    const isOnScreen = r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    if (!isOnScreen && scrollIfMissing && r.width > 0 && r.height > 0) {
+      try { tile.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) { tile.scrollIntoView({ block: 'center' }); }
+      r = tile.getBoundingClientRect();
+    }
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+      return { tile, rect: r };
     }
     return null;
   }
@@ -1237,14 +1283,20 @@
     const modal = $('viewerModal');
     const canvas = modal.querySelector('.ios-viewer-canvas');
     const vImg = $('viewerImg');
+    const vHiRes = $('viewerImgHiRes');
     const vVid = $('viewerVideo');
 
-    /* Wipe any previous image bitmap immediately so Photo A can NEVER flash when opening Photo B */
+    /* Wipe any previous image bitmaps immediately so Photo A can NEVER flash when opening Photo B */
     vImg.src = EMPTY_PIXEL;
+    if (vHiRes) {
+      vHiRes.classList.remove('is-loaded');
+      vHiRes.src = EMPTY_PIXEL;
+      vHiRes.hidden = true;
+    }
     vVid.pause();
     vVid.removeAttribute('src');
 
-    modal.classList.remove('is-closing');
+    modal.classList.remove('is-closing', 'is-immersive');
     if (canvas) {
       canvas.classList.remove('is-dragging');
       canvas.style.transform = '';
@@ -1255,29 +1307,18 @@
     const heroImg = $('heroFlightImg');
 
     if (srcRect && heroSrc && layer && heroImg) {
-      /* Pre-decode the tiny cached thumbnail (~2-4ms) BEFORE revealing anything:
-         1) Eliminates stale-image flash 100%
-         2) Gives us the TRUE upright EXIF-rotated naturalWidth/naturalHeight! */
       heroImg.src = heroSrc;
       try { await heroImg.decode(); } catch (_) {}
       if (token !== viewerToken) return;
 
-      const trueAspect =
-        heroImg.naturalWidth && heroImg.naturalHeight
-          ? heroImg.naturalWidth / heroImg.naturalHeight
-          : srcImgEl && srcImgEl.naturalWidth && srcImgEl.naturalHeight
-          ? srcImgEl.naturalWidth / srcImgEl.naturalHeight
-          : item.width && item.height
-          ? item.width / item.height
-          : 1;
+      const trueAspect = getTrueAspect(item, heroImg.naturalWidth ? heroImg : srcImgEl);
 
       modal.style.setProperty('--viewer-bg-alpha', '0');
       modal.classList.add('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
 
-      /* Render viewer chrome + lightweight thumbnail first; defer 12-50MP full-res until flight lands! */
-      renderViewerItem({ deferFullImage: true, openToken: token });
+      renderViewerItem({ deferFullImage: true, openToken: token, instantFilmstrip: true });
 
       const stageRect = $('viewerStage').getBoundingClientRect();
       const dstRect = computeContainedRect(stageRect, trueAspect);
@@ -1307,9 +1348,13 @@
         layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
       });
 
-      heroAnimTimer = setTimeout(() => {
+      heroAnimTimer = setTimeout(async () => {
         if (token !== viewerToken) return;
-        /* 1-frame overlap: reveal #viewerImg underneath FIRST, then hide #heroFlightLayer on next paint -> ZERO blink! */
+        /* Ensure #viewerImg is decoded before revealing underneath -> mathematically zero blink! */
+        if (item.type === 'image') {
+          try { await vImg.decode(); } catch (_) {}
+          if (token !== viewerToken) return;
+        }
         modal.classList.remove('is-hero-flying');
         requestAnimationFrame(() => {
           if (token !== viewerToken) return;
@@ -1322,25 +1367,35 @@
       modal.classList.remove('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
-      renderViewerItem({ deferFullImage: false, openToken: token });
+      renderViewerItem({ deferFullImage: false, openToken: token, instantFilmstrip: true });
     }
   }
 
+  /* Two-layer HiRes crossfade: decodes full-res into #viewerImgHiRes on top of #viewerImg,
+     then fades opacity 0 -> 1 cleanly so the photo NEVER goes blank or blinks! */
   async function upgradeViewerToFullRes(item, token) {
-    if (!item || item.type !== 'image' || !item.url) return;
+    const hiRes = $('viewerImgHiRes');
+    if (!hiRes || !item || item.type !== 'image' || !item.url) return;
     if (token !== viewerToken || $('viewerModal').hidden) return;
     const cur = state.viewerList[state.viewerIndex];
     if (!cur || cur.id !== item.id) return;
-    if ($('viewerImg').src === item.url) return;
 
-    const loader = new Image();
-    loader.decoding = 'async';
-    loader.src = item.url;
-    try { await loader.decode(); } catch (_) {}
+    hiRes.classList.remove('is-loaded');
+    hiRes.hidden = false;
+    hiRes.src = item.url;
+    try { await hiRes.decode(); } catch (_) { return; }
     if (token !== viewerToken || $('viewerModal').hidden) return;
     const stillCur = state.viewerList[state.viewerIndex];
     if (!stillCur || stillCur.id !== item.id) return;
-    $('viewerImg').src = item.url;
+
+    /* Sync true upright dimensions if MediaStore lacked them */
+    if (hiRes.naturalWidth > 0 && hiRes.naturalHeight > 0 && (!item.width || !item.height)) {
+      item.width = hiRes.naturalWidth;
+      item.height = hiRes.naturalHeight;
+    }
+    requestAnimationFrame(() => {
+      if (token === viewerToken) hiRes.classList.add('is-loaded');
+    });
   }
 
   async function closeViewer() {
@@ -1350,9 +1405,10 @@
     cleanupHeroFlight();
 
     const item = state.viewerList[state.viewerIndex];
-    const mediaEl = item?.type === 'video' ? $('viewerVideo') : $('viewerImg');
+    const hiRes = $('viewerImgHiRes');
+    const mediaEl = item?.type === 'video' ? $('viewerVideo') : (hiRes && hiRes.classList.contains('is-loaded') ? hiRes : $('viewerImg'));
     const rawBox = mediaEl ? mediaEl.getBoundingClientRect() : null;
-    const target = item ? findVisibleTile(item.id) : null;
+    const target = item ? findVisibleTile(item.id, { scrollIfMissing: true }) : null;
     const heroSrc = item ? (item.thumbUrl || (item.type === 'image' ? item.url : '')) : '';
     const layer = $('heroFlightLayer');
     const heroImg = $('heroFlightImg');
@@ -1364,19 +1420,29 @@
 
     const finishClose = () => {
       if (vid) vid.removeAttribute('src');
-      /* Release full-resolution 12-50MP bitmap from WebView RAM immediately! */
+      /* Release full-resolution 12-50MP bitmaps from WebView RAM immediately! */
       const img = $('viewerImg');
       if (img) {
         img.src = EMPTY_PIXEL;
         img.removeAttribute('src');
       }
+      if (hiRes) {
+        hiRes.classList.remove('is-loaded');
+        hiRes.src = EMPTY_PIXEL;
+        hiRes.removeAttribute('src');
+        hiRes.hidden = true;
+      }
       modal.hidden = true;
-      modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden');
+      modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden', 'is-immersive');
       modal.style.setProperty('--viewer-bg-alpha', '1');
       const canvas = modal.querySelector('.ios-viewer-canvas');
       if (canvas) {
         canvas.classList.remove('is-dragging');
         canvas.style.transform = '';
+      }
+      if (dragHiddenTile) {
+        dragHiddenTile.style.visibility = '';
+        dragHiddenTile = null;
       }
       if (hiddenHeroTile) {
         hiddenHeroTile.style.visibility = '';
@@ -1393,17 +1459,15 @@
       try { await heroImg.decode(); } catch (_) {}
       if (token !== viewerToken) return;
 
-      /* Compute the EXACT painted image rectangle inside the 100% contain box (works even mid-swipe!) */
-      const trueAspect =
-        heroImg.naturalWidth && heroImg.naturalHeight
-          ? heroImg.naturalWidth / heroImg.naturalHeight
-          : item.width && item.height
-          ? item.width / item.height
-          : 1;
+      const trueAspect = getTrueAspect(item, mediaEl && mediaEl.naturalWidth ? mediaEl : heroImg);
       const curRect = computeContainedRect(rawBox, trueAspect);
       const dstRect = target.rect;
       const endState = computeUniformTileTransform(curRect, dstRect);
 
+      if (dragHiddenTile && dragHiddenTile !== target.tile) {
+        dragHiddenTile.style.visibility = '';
+        dragHiddenTile = null;
+      }
       hiddenHeroTile = target.tile;
       hiddenHeroTile.style.visibility = 'hidden';
 
@@ -1417,7 +1481,6 @@
       layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
       layer.hidden = false;
 
-      /* 1-frame overlap: hide #viewerImg only once #heroFlightLayer is painted directly on top */
       void layer.offsetWidth;
       requestAnimationFrame(() => {
         if (token !== viewerToken) return;
@@ -1440,7 +1503,7 @@
     }
   }
 
-  function renderViewerFilmstrip() {
+  function renderViewerFilmstrip(instant = false) {
     const strip = $('viewerFilmstrip');
     if (!strip) return;
     const list = state.viewerList;
@@ -1448,7 +1511,6 @@
       strip.innerHTML = '';
       return;
     }
-    /* Window of up to 15 neighbors around active index so strip stays lightweight */
     const start = Math.max(0, state.viewerIndex - 7);
     const end = Math.min(list.length, start + 15);
     const html = [];
@@ -1469,9 +1531,21 @@
       });
     });
     observeLazyThumbs(strip);
+
+    /* Center active thumbnail cleanly (fixes first/last item clipping on flex-start strip!) */
+    requestAnimationFrame(() => {
+      const activeEl = strip.querySelector('.ios-film-item.active');
+      if (!activeEl) return;
+      const targetLeft = activeEl.offsetLeft - strip.clientWidth / 2 + activeEl.offsetWidth / 2;
+      try {
+        strip.scrollTo({ left: Math.max(0, targetLeft), behavior: instant ? 'instant' : 'smooth' });
+      } catch (_) {
+        strip.scrollLeft = Math.max(0, targetLeft);
+      }
+    });
   }
 
-  async function renderViewerItem({ deferFullImage = false, openToken = null } = {}) {
+  async function renderViewerItem({ deferFullImage = false, openToken = null, instantFilmstrip = false } = {}) {
     const item = state.viewerList[state.viewerIndex];
     if (!item) {
       closeViewer();
@@ -1505,9 +1579,16 @@
     $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
 
     const img = $('viewerImg');
+    const hiRes = $('viewerImgHiRes');
     const vid = $('viewerVideo');
     const vCtrl = $('videoControls');
     img.style.transform = 'scale(1)';
+    if (hiRes) {
+      hiRes.style.transform = 'scale(1)';
+      hiRes.classList.remove('is-loaded');
+      hiRes.src = EMPTY_PIXEL;
+      hiRes.hidden = true;
+    }
     vid.style.transform = 'scale(1)';
 
     if (item.type === 'video') {
@@ -1526,7 +1607,6 @@
       vid.hidden = true;
       vCtrl.hidden = true;
       img.hidden = false;
-      /* Instant crisp thumbnail first (zero stale frame, zero blank gap), then upgrade smoothly to full-res! */
       const quickSrc = item.thumbUrl || item.url;
       img.src = quickSrc;
       if (!deferFullImage && item.thumbUrl && item.url !== item.thumbUrl) {
@@ -1534,9 +1614,8 @@
       }
     }
 
-    renderViewerFilmstrip();
+    renderViewerFilmstrip(instantFilmstrip);
 
-    /* On Android, avoid heavy EXIF decode until Info (i) is opened; on Web, read right away */
     if (!window.GFStorage.isNativeAndroid() || !$('viewerExifSheet').hidden) {
       await populateExifReaderData(item);
       $('viewerBadgeRow').hidden = !item.meta?.isUltraHdr;
@@ -1693,35 +1772,77 @@
     };
   }
 
-  /* Interactive 1:1 Finger-Following Viewer Gestures (Swipe Up = EXIF, Swipe Down = Close, Left/Right = Next/Prev) */
+  /* Interactive Viewer Gestures:
+     - Single Tap (250ms debounce) = Toggle Immersive Mode (never conflicts with Double Tap!)
+     - Double Tap = Toggle 2.2x Zoom on both base & HiRes image layers
+     - Swipe Left/Right = Correct incoming slide direction (next enters from right +, prev from left -)
+     - Swipe Up = Slide-up EXIF Metadata & Mini-Map
+     - Swipe Down = Hides grid origin tile (zero double photo!), fades backdrop, flies straight home! */
   function setupViewerGestures() {
     const stage = $('viewerStage');
     const canvas = stage.querySelector('.ios-viewer-canvas');
     const modal = $('viewerModal');
-    let sx = 0, sy = 0, dx = 0, dy = 0, startTime = 0, axis = '';
+    let sx = 0, sy = 0, dx = 0, dy = 0, startTime = 0, axis = '', moved = false;
+    let lastTapAt = 0;
+    let lastTouchEndAt = 0;
+    let singleTapTimer = 0;
+
+    function toggleViewerZoom() {
+      const curItem = state.viewerList[state.viewerIndex];
+      if (!curItem || curItem.type !== 'image') return;
+      state.viewerZoom = state.viewerZoom === 1 ? 2.2 : 1;
+      const tf = `scale(${state.viewerZoom})`;
+      $('viewerImg').style.transform = tf;
+      const hiRes = $('viewerImgHiRes');
+      if (hiRes) hiRes.style.transform = tf;
+    }
+
+    function restoreDragHiddenTile() {
+      if (dragHiddenTile) {
+        dragHiddenTile.style.visibility = '';
+        dragHiddenTile = null;
+      }
+    }
+
+    function slideSwitchPhoto(delta) {
+      const incomingOffset = delta > 0 ? 48 : -48;
+      canvas.classList.add('is-dragging');
+      canvas.style.transform = `translate3d(${incomingOffset}px, 0, 0)`;
+      state.viewerIndex += delta;
+      renderViewerItem();
+      void canvas.offsetWidth;
+      canvas.classList.remove('is-dragging');
+      requestAnimationFrame(() => {
+        canvas.style.transform = 'translate3d(0, 0, 0)';
+      });
+    }
 
     stage.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1 || state.viewerZoom !== 1) { axis = ''; startTime = 0; return; }
-      if (e.target.closest('.ios-video-bar')) { axis = ''; startTime = 0; return; }
+      if (e.touches.length !== 1) { axis = ''; startTime = 0; return; }
+      if (e.target.closest('.ios-video-bar, .ios-varrow, button')) { axis = ''; startTime = 0; return; }
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
       dx = 0;
       dy = 0;
       axis = '';
+      moved = false;
       startTime = Date.now();
     }, { passive: true });
 
     stage.addEventListener('touchmove', (e) => {
-      if (!startTime || e.touches.length !== 1 || state.viewerZoom !== 1) return;
+      if (!startTime || e.touches.length !== 1) return;
       dx = e.touches[0].clientX - sx;
       dy = e.touches[0].clientY - sy;
 
       if (!axis) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        moved = true;
+        if (state.viewerZoom !== 1) return;
         axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
         canvas.classList.add('is-dragging');
       }
 
+      if (state.viewerZoom !== 1) return;
       if (e.cancelable) e.preventDefault();
 
       if (axis === 'x') {
@@ -1732,52 +1853,75 @@
         canvas.style.transform = `translate3d(${(dx * edgeDamp).toFixed(1)}px, 0, 0)`;
       } else if (axis === 'y') {
         if (dy > 0) {
-          /* Swipe Down: photo stays solid & follows thumb while grid peeks through behind! */
+          /* Hide origin grid tile while dragging down so photo never appears doubled! */
+          if (!dragHiddenTile) {
+            const curItem = state.viewerList[state.viewerIndex];
+            const found = curItem ? findVisibleTile(curItem.id) : null;
+            if (found) {
+              dragHiddenTile = found.tile;
+              dragHiddenTile.style.visibility = 'hidden';
+            }
+          }
           modal.classList.add('is-chrome-hidden');
           const scale = Math.max(0.76, 1 - dy / 900);
-          const followX = dx * 0.45;
+          const followX = dx * 0.35;
           canvas.style.transform = `translate3d(${followX.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
           const bgAlpha = Math.max(0.15, 1 - dy / 340);
           modal.style.setProperty('--viewer-bg-alpha', bgAlpha.toFixed(3));
         } else {
-          /* Swipe Up: soft rubber-band lift signaling EXIF metadata sheet */
+          restoreDragHiddenTile();
           canvas.style.transform = `translate3d(0, ${(dy * 0.32).toFixed(1)}px, 0)`;
         }
       }
     }, { passive: false });
 
-    const finishGesture = () => {
+    const finishGesture = (e) => {
+      lastTouchEndAt = Date.now();
       if (!startTime) return;
       const elapsed = Math.max(1, Date.now() - startTime);
       startTime = 0;
       canvas.classList.remove('is-dragging');
 
+      /* Clean Tap (no drag) -> 250ms debounced Single Tap (Immersive) vs Double Tap (Zoom) */
+      if (!moved && elapsed < 300) {
+        const now = Date.now();
+        if (now - lastTapAt < 250) {
+          clearTimeout(singleTapTimer);
+          lastTapAt = 0;
+          toggleViewerZoom();
+        } else {
+          lastTapAt = now;
+          singleTapTimer = setTimeout(() => {
+            if (!$('viewerModal').hidden && $('viewerPopover').hidden && $('viewerExifSheet').hidden) {
+              modal.classList.toggle('is-immersive');
+            }
+          }, 250);
+        }
+        axis = '';
+        return;
+      }
+
       if (axis === 'x') {
         const vx = Math.abs(dx) / elapsed;
         if ((dx < -55 || (dx < -25 && vx > 0.45)) && state.viewerIndex < state.viewerList.length - 1) {
-          canvas.style.transform = 'translate3d(-32px, 0, 0)';
-          state.viewerIndex++;
-          renderViewerItem();
-          requestAnimationFrame(() => { canvas.style.transform = 'translate3d(0, 0, 0)'; });
+          slideSwitchPhoto(1);
         } else if ((dx > 55 || (dx > 25 && vx > 0.45)) && state.viewerIndex > 0) {
-          canvas.style.transform = 'translate3d(32px, 0, 0)';
-          state.viewerIndex--;
-          renderViewerItem();
-          requestAnimationFrame(() => { canvas.style.transform = 'translate3d(0, 0, 0)'; });
+          slideSwitchPhoto(-1);
         } else {
           canvas.style.transform = 'translate3d(0, 0, 0)';
         }
       } else if (axis === 'y') {
         const vy = Math.abs(dy) / elapsed;
         if (dy > 80 || (dy > 34 && vy > 0.42)) {
-          /* Seamlessly launches Hero return flight from exact finger release position! */
           closeViewer();
         } else if (dy < -48 || (dy < -24 && vy > 0.45)) {
+          restoreDragHiddenTile();
           canvas.style.transform = 'translate3d(0, 0, 0)';
           modal.style.setProperty('--viewer-bg-alpha', '1');
           modal.classList.remove('is-chrome-hidden');
           openViewerExifSheet();
         } else {
+          restoreDragHiddenTile();
           canvas.style.transform = 'translate3d(0, 0, 0)';
           modal.style.setProperty('--viewer-bg-alpha', '1');
           modal.classList.remove('is-chrome-hidden');
@@ -1787,11 +1931,34 @@
     };
 
     stage.addEventListener('touchend', finishGesture, { passive: true });
-    stage.addEventListener('touchcancel', finishGesture, { passive: true });
+    stage.addEventListener('touchcancel', () => {
+      startTime = 0;
+      axis = '';
+      restoreDragHiddenTile();
+      canvas.classList.remove('is-dragging');
+      canvas.style.transform = 'translate3d(0, 0, 0)';
+      modal.style.setProperty('--viewer-bg-alpha', '1');
+      modal.classList.remove('is-chrome-hidden');
+    }, { passive: true });
 
-    $('viewerImg').addEventListener('dblclick', () => {
-      state.viewerZoom = state.viewerZoom === 1 ? 2.2 : 1;
-      $('viewerImg').style.transform = `scale(${state.viewerZoom})`;
+    /* Desktop mouse click only (ignores synthetic click fired after touch on Android WebView!) */
+    stage.addEventListener('click', (e) => {
+      if (Date.now() - lastTouchEndAt < 600) return;
+      if (e.target.closest('.ios-video-bar, .ios-varrow, button')) return;
+      if (!$('viewerPopover').hidden) { $('viewerPopover').hidden = true; return; }
+      const now = Date.now();
+      if (now - lastTapAt < 250) {
+        clearTimeout(singleTapTimer);
+        lastTapAt = 0;
+        toggleViewerZoom();
+      } else {
+        lastTapAt = now;
+        singleTapTimer = setTimeout(() => {
+          if (!$('viewerModal').hidden && $('viewerPopover').hidden && $('viewerExifSheet').hidden) {
+            modal.classList.toggle('is-immersive');
+          }
+        }, 250);
+      }
     });
   }
 

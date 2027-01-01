@@ -187,6 +187,7 @@ public class GalleryBridgePlugin extends Plugin {
                 MediaStore.Files.FileColumns.SIZE,
                 MediaStore.Files.FileColumns.WIDTH,
                 MediaStore.Files.FileColumns.HEIGHT,
+                "orientation",
                 "duration",
                 "datetaken",
                 MediaStore.Files.FileColumns.DATE_MODIFIED,
@@ -198,7 +199,7 @@ public class GalleryBridgePlugin extends Plugin {
                 + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
             String sortOrder = MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC";
 
-            File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs");
+            File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs_v2");
 
             try (Cursor cursor = resolver.query(queryUri, projection, selection, null, sortOrder)) {
                 if (cursor != null) {
@@ -210,6 +211,7 @@ public class GalleryBridgePlugin extends Plugin {
                     int sizeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE);
                     int wCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.WIDTH);
                     int hCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.HEIGHT);
+                    int orientCol = cursor.getColumnIndex("orientation");
                     int durCol = cursor.getColumnIndex("duration");
                     int takenCol = cursor.getColumnIndex("datetaken");
                     int modCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED);
@@ -231,8 +233,12 @@ public class GalleryBridgePlugin extends Plugin {
                         if (bucket == null || bucket.trim().isEmpty()) bucket = "Camera";
                         String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : (isVideo ? "video/mp4" : "image/jpeg");
                         long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
-                        int width = wCol >= 0 ? cursor.getInt(wCol) : 0;
-                        int height = hCol >= 0 ? cursor.getInt(hCol) : 0;
+                        int rawW = wCol >= 0 ? cursor.getInt(wCol) : 0;
+                        int rawH = hCol >= 0 ? cursor.getInt(hCol) : 0;
+                        int orientation = orientCol >= 0 ? cursor.getInt(orientCol) : 0;
+                        boolean swapDims = (orientation == 90 || orientation == 270);
+                        int width = swapDims ? rawH : rawW;
+                        int height = swapDims ? rawW : rawH;
                         long durationMs = durCol >= 0 ? cursor.getLong(durCol) : 0L;
                         long taken = takenCol >= 0 ? cursor.getLong(takenCol) : 0L;
                         long modSec = modCol >= 0 ? cursor.getLong(modCol) : 0L;
@@ -288,7 +294,7 @@ public class GalleryBridgePlugin extends Plugin {
 
         thumbExecutor.execute(() -> {
             try {
-                File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs");
+                File thumbDir = new File(getContext().getCacheDir(), "gf_thumbs_v2");
                 if (!thumbDir.exists()) thumbDir.mkdirs();
                 File outFile = new File(thumbDir, idStr + ".jpg");
 
@@ -297,7 +303,7 @@ public class GalleryBridgePlugin extends Plugin {
                     ContentResolver resolver = getContext().getContentResolver();
                     Uri uri = Uri.parse(uriStr);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        bmp = resolver.loadThumbnail(uri, new Size(240, 240), null);
+                        bmp = resolver.loadThumbnail(uri, new Size(512, 512), null);
                     } else {
                         long numId = Long.parseLong(idStr);
                         if (isVideo) {
@@ -310,7 +316,7 @@ public class GalleryBridgePlugin extends Plugin {
                     if (bmp != null) {
                         File tmpFile = new File(thumbDir, idStr + ".tmp");
                         try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 74, fos);
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos);
                             fos.flush();
                         } finally {
                             bmp.recycle();

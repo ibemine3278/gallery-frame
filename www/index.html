@@ -19,7 +19,7 @@
   <link rel="icon" href="assets/icon-192.png" type="image/png" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="css/styles.css?v=8" />
+  <link rel="stylesheet" href="css/styles.css?v=9" />
 </head>
 
 <body>
@@ -367,6 +367,7 @@
 
       <div class="ios-viewer-canvas">
         <img id="viewerImg" class="ios-viewer-img" alt="" hidden />
+        <img id="viewerImgHiRes" class="ios-viewer-img ios-viewer-img-hires" alt="" hidden />
         <video id="viewerVideo" class="ios-viewer-video" playsinline preload="metadata" hidden></video>
       </div>
 
@@ -675,12 +676,12 @@
   <script src="https://unpkg.com/maplibre-gl@5.12.0/dist/maplibre-gl.js"></script>
 
   <!-- App Scripts -->
-  <script src="js/icons.js?v=8"></script>
-  <script src="js/device-templates.js?v=8"></script>
-  <script src="js/hdr.js?v=8"></script>
-  <script src="js/exif-engine.js?v=8"></script>
-  <script src="js/storage-bridge.js?v=8"></script>
-  <script src="js/app.js?v=8"></script>
+  <script src="js/icons.js?v=9"></script>
+  <script src="js/device-templates.js?v=9"></script>
+  <script src="js/hdr.js?v=9"></script>
+  <script src="js/exif-engine.js?v=9"></script>
+  <script src="js/storage-bridge.js?v=9"></script>
+  <script src="js/app.js?v=9"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       window.addEventListener('load', function () {
