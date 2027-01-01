@@ -1460,13 +1460,13 @@ textarea {
   opacity: 0 !important;
 }
 
-/* Shared-Element Hero Flight Layer (Google Photos / iOS Photos FLIP Transition) */
+/* Shared-Element Hero Flight Layer (Google Photos / iOS Photos Uniform-Scale FLIP) */
 .ios-hero-flight {
   position: fixed;
   z-index: 80;
   pointer-events: none;
   overflow: hidden;
-  will-change: transform, border-radius, opacity;
+  will-change: transform, clip-path, opacity;
   transform-origin: center center;
   backface-visibility: hidden;
 }

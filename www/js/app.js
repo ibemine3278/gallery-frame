@@ -482,9 +482,12 @@
 
   function bindMediaGrid(container, itemList, { allowLongPressSelect = false, onPick = null } = {}) {
     if (!container) return;
-    const byId = new Map(itemList.map((x) => [x.id, x]));
+    container._gfItemList = itemList;
+    container._gfById = new Map(itemList.map((x) => [x.id, x]));
 
     container.querySelectorAll('.media-tile[data-item-id]').forEach((tile) => {
+      if (tile.dataset.gfBound === '1') return;
+      tile.dataset.gfBound = '1';
       const id = tile.dataset.itemId;
       let pressTimer = 0;
       let longPressed = false;
@@ -531,7 +534,8 @@
           e.preventDefault();
           return;
         }
-        const item = byId.get(id);
+        const liveList = container._gfItemList || itemList;
+        const item = (container._gfById && container._gfById.get(id)) || state.itemsById.get(id);
         if (!item) return;
         if (onPick) {
           onPick(item);
@@ -544,8 +548,8 @@
           syncHeaderAndNav();
           return;
         }
-        const idx = itemList.findIndex((x) => x.id === id);
-        if (idx >= 0) openViewer(itemList, idx);
+        const idx = liveList.findIndex((x) => x.id === id);
+        if (idx >= 0) openViewer(liveList, idx);
       });
     });
     observeLazyThumbs(container);
@@ -1135,10 +1139,15 @@
   }
 
   /* ========================================================================
-     GOOGLE PHOTOS-STYLE SHARED-ELEMENT HERO TRANSITION (FLIP Open & Return)
+     GOOGLE PHOTOS-STYLE SHARED-ELEMENT HERO TRANSITION (Uniform-Scale FLIP + Clip-Path)
+     - Uses decoded upright naturalWidth/naturalHeight (never broken MediaStore orientation!)
+     - Uses uniform scale + clip-path inset (zero aspect-ratio squash, zero blink, straight trajectory!)
+     - Clears previous image bitmaps on close & awaits decode before display (zero stale Photo A flash!)
+     - Defers full-res 12-50MP decode until after the 270ms flight lands (silky 60fps!)
      ======================================================================== */
   let heroAnimTimer = 0;
   let hiddenHeroTile = null;
+  let viewerToken = 0;
 
   function findVisibleTile(itemId) {
     if (!itemId) return null;
@@ -1171,14 +1180,38 @@
     };
   }
 
+  /* Computes uniform scale + symmetric clip-path inset so a rect of ANY aspect ratio
+     matches a 1:1 grid tile pixel-for-pixel with ZERO stretching or distortion. */
+  function computeUniformTileTransform(fullRect, tileRect) {
+    const fw = Math.max(1, fullRect.width);
+    const fh = Math.max(1, fullRect.height);
+    const tw = Math.max(1, tileRect.width);
+    const th = Math.max(1, tileRect.height);
+    const scale = Math.max(tw / fw, th / fh);
+    const dx = tileRect.left + tw / 2 - (fullRect.left + fw / 2);
+    const dy = tileRect.top + th / 2 - (fullRect.top + fh / 2);
+    const cropX = Math.max(0, (fw - tw / scale) / 2);
+    const cropY = Math.max(0, (fh - th / scale) / 2);
+    const rad = Math.max(0, 4 / scale);
+    return {
+      transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
+      clipPath: `inset(${cropY.toFixed(1)}px ${cropX.toFixed(1)}px ${cropY.toFixed(1)}px ${cropX.toFixed(1)}px round ${rad.toFixed(1)}px)`
+    };
+  }
+
   function cleanupHeroFlight() {
     clearTimeout(heroAnimTimer);
     const layer = $('heroFlightLayer');
+    const heroImg = $('heroFlightImg');
     if (layer) {
       layer.hidden = true;
       layer.style.transition = '';
       layer.style.transform = '';
+      layer.style.clipPath = '';
       layer.style.opacity = '';
+    }
+    if (heroImg) {
+      heroImg.src = EMPTY_PIXEL;
     }
     if (hiddenHeroTile) {
       hiddenHeroTile.style.visibility = '';
@@ -1186,28 +1219,31 @@
     }
   }
 
-  function openViewer(list, index) {
+  async function openViewer(list, index) {
     if (!list || !list.length) return;
+    const token = ++viewerToken;
     cleanupHeroFlight();
+
     state.viewerList = list;
     state.viewerIndex = Math.max(0, Math.min(list.length - 1, index));
     const item = state.viewerList[state.viewerIndex];
 
-    /* 1. Measure the exact source grid tile BEFORE opening the viewer */
     const found = findVisibleTile(item.id);
     const srcRect = found ? found.rect : null;
     const srcImgEl = found ? found.tile.querySelector('img') : null;
-    const naturalAspect =
-      item.width && item.height
-        ? item.width / item.height
-        : srcImgEl && srcImgEl.naturalWidth && srcImgEl.naturalHeight
-        ? srcImgEl.naturalWidth / srcImgEl.naturalHeight
-        : 1;
 
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
     const modal = $('viewerModal');
     const canvas = modal.querySelector('.ios-viewer-canvas');
+    const vImg = $('viewerImg');
+    const vVid = $('viewerVideo');
+
+    /* Wipe any previous image bitmap immediately so Photo A can NEVER flash when opening Photo B */
+    vImg.src = EMPTY_PIXEL;
+    vVid.pause();
+    vVid.removeAttribute('src');
+
     modal.classList.remove('is-closing');
     if (canvas) {
       canvas.classList.remove('is-dragging');
@@ -1219,62 +1255,95 @@
     const heroImg = $('heroFlightImg');
 
     if (srcRect && heroSrc && layer && heroImg) {
-      /* Prepare viewer invisibly behind the Hero flight so we can read exact stage geometry */
+      /* Pre-decode the tiny cached thumbnail (~2-4ms) BEFORE revealing anything:
+         1) Eliminates stale-image flash 100%
+         2) Gives us the TRUE upright EXIF-rotated naturalWidth/naturalHeight! */
+      heroImg.src = heroSrc;
+      try { await heroImg.decode(); } catch (_) {}
+      if (token !== viewerToken) return;
+
+      const trueAspect =
+        heroImg.naturalWidth && heroImg.naturalHeight
+          ? heroImg.naturalWidth / heroImg.naturalHeight
+          : srcImgEl && srcImgEl.naturalWidth && srcImgEl.naturalHeight
+          ? srcImgEl.naturalWidth / srcImgEl.naturalHeight
+          : item.width && item.height
+          ? item.width / item.height
+          : 1;
+
       modal.style.setProperty('--viewer-bg-alpha', '0');
       modal.classList.add('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
-      renderViewerItem();
+
+      /* Render viewer chrome + lightweight thumbnail first; defer 12-50MP full-res until flight lands! */
+      renderViewerItem({ deferFullImage: true, openToken: token });
 
       const stageRect = $('viewerStage').getBoundingClientRect();
-      const dstRect = computeContainedRect(stageRect, naturalAspect);
+      const dstRect = computeContainedRect(stageRect, trueAspect);
+      const startState = computeUniformTileTransform(dstRect, srcRect);
 
       hiddenHeroTile = found.tile;
       hiddenHeroTile.style.visibility = 'hidden';
 
-      heroImg.src = heroSrc;
       layer.style.transition = 'none';
       layer.style.left = `${dstRect.left}px`;
       layer.style.top = `${dstRect.top}px`;
       layer.style.width = `${dstRect.width}px`;
       layer.style.height = `${dstRect.height}px`;
-      layer.style.borderRadius = '4px';
       layer.style.opacity = '1';
-
-      /* Inverse FLIP: position pixel-for-pixel over the tapped grid tile */
-      const dx = srcRect.left + srcRect.width / 2 - (dstRect.left + dstRect.width / 2);
-      const dy = srcRect.top + srcRect.height / 2 - (dstRect.top + dstRect.height / 2);
-      const sx = srcRect.width / Math.max(1, dstRect.width);
-      const sy = srcRect.height / Math.max(1, dstRect.height);
-      layer.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+      layer.style.transform = startState.transform;
+      layer.style.clipPath = startState.clipPath;
       layer.hidden = false;
 
-      /* Force layout then fly smoothly into fullscreen center! */
       void layer.offsetWidth;
       requestAnimationFrame(() => {
+        if (token !== viewerToken) return;
         modal.style.setProperty('--viewer-bg-alpha', '1');
         modal.classList.remove('is-chrome-hidden');
-        layer.style.transition = 'transform 285ms cubic-bezier(0.2, 0.9, 0.25, 1), border-radius 285ms cubic-bezier(0.2, 0.9, 0.25, 1)';
-        layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
-        layer.style.borderRadius = '0px';
+        layer.style.transition =
+          'transform 270ms cubic-bezier(0.2, 0.9, 0.25, 1), clip-path 270ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+        layer.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
       });
 
       heroAnimTimer = setTimeout(() => {
+        if (token !== viewerToken) return;
         modal.classList.remove('is-hero-flying');
         cleanupHeroFlight();
-      }, 295);
+        /* Now smoothly upgrade to full resolution off-screen with zero blink! */
+        upgradeViewerToFullRes(item, token);
+      }, 280);
     } else {
       modal.style.setProperty('--viewer-bg-alpha', '1');
       modal.classList.remove('is-hero-flying', 'is-chrome-hidden');
       modal.hidden = false;
       updateBodyScrollLock();
-      renderViewerItem();
+      renderViewerItem({ deferFullImage: false, openToken: token });
     }
   }
 
-  function closeViewer() {
+  async function upgradeViewerToFullRes(item, token) {
+    if (!item || item.type !== 'image' || !item.url) return;
+    if (token !== viewerToken || $('viewerModal').hidden) return;
+    const cur = state.viewerList[state.viewerIndex];
+    if (!cur || cur.id !== item.id) return;
+    if ($('viewerImg').src === item.url) return;
+
+    const loader = new Image();
+    loader.decoding = 'async';
+    loader.src = item.url;
+    try { await loader.decode(); } catch (_) {}
+    if (token !== viewerToken || $('viewerModal').hidden) return;
+    const stillCur = state.viewerList[state.viewerIndex];
+    if (!stillCur || stillCur.id !== item.id) return;
+    $('viewerImg').src = item.url;
+  }
+
+  async function closeViewer() {
     const modal = $('viewerModal');
     if (!modal || modal.hidden || modal.classList.contains('is-closing')) return;
+    const token = ++viewerToken;
     cleanupHeroFlight();
 
     const item = state.viewerList[state.viewerIndex];
@@ -1292,6 +1361,12 @@
 
     const finishClose = () => {
       if (vid) vid.removeAttribute('src');
+      /* Release full-resolution 12-50MP bitmap from WebView RAM immediately! */
+      const img = $('viewerImg');
+      if (img) {
+        img.src = EMPTY_PIXEL;
+        img.removeAttribute('src');
+      }
       modal.hidden = true;
       modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden');
       modal.style.setProperty('--viewer-bg-alpha', '1');
@@ -1305,37 +1380,38 @@
     };
 
     if (target && curRect && curRect.width > 10 && curRect.height > 10 && heroSrc && layer && heroImg) {
-      /* Fly directly from current on-screen position (even mid-swipe!) right back into its exact grid tile! */
+      heroImg.src = heroSrc;
+      try { await heroImg.decode(); } catch (_) {}
+      if (token !== viewerToken) return;
+
       const dstRect = target.rect;
+      const endState = computeUniformTileTransform(curRect, dstRect);
+
       hiddenHeroTile = target.tile;
       hiddenHeroTile.style.visibility = 'hidden';
 
-      heroImg.src = heroSrc;
       layer.style.transition = 'none';
       layer.style.left = `${curRect.left}px`;
       layer.style.top = `${curRect.top}px`;
       layer.style.width = `${curRect.width}px`;
       layer.style.height = `${curRect.height}px`;
-      layer.style.borderRadius = '0px';
       layer.style.opacity = '1';
-      layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      layer.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      layer.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
       layer.hidden = false;
 
       modal.classList.add('is-hero-flying', 'is-closing');
 
-      const dx = dstRect.left + dstRect.width / 2 - (curRect.left + curRect.width / 2);
-      const dy = dstRect.top + dstRect.height / 2 - (curRect.top + curRect.height / 2);
-      const sx = dstRect.width / Math.max(1, curRect.width);
-      const sy = dstRect.height / Math.max(1, curRect.height);
-
       void layer.offsetWidth;
       requestAnimationFrame(() => {
-        layer.style.transition = 'transform 275ms cubic-bezier(0.2, 0.9, 0.25, 1), border-radius 275ms cubic-bezier(0.2, 0.9, 0.25, 1)';
-        layer.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-        layer.style.borderRadius = '4px';
+        if (token !== viewerToken) return;
+        layer.style.transition =
+          'transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), clip-path 260ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+        layer.style.transform = endState.transform;
+        layer.style.clipPath = endState.clipPath;
       });
 
-      heroAnimTimer = setTimeout(finishClose, 285);
+      heroAnimTimer = setTimeout(finishClose, 270);
     } else {
       modal.classList.add('is-closing');
       const canvas = modal.querySelector('.ios-viewer-canvas');
@@ -1378,12 +1454,13 @@
     observeLazyThumbs(strip);
   }
 
-  async function renderViewerItem() {
+  async function renderViewerItem({ deferFullImage = false, openToken = null } = {}) {
     const item = state.viewerList[state.viewerIndex];
     if (!item) {
       closeViewer();
       return;
     }
+    const token = openToken ?? ++viewerToken;
     state.viewerZoom = 1;
     $('viewerPopover').hidden = true;
 
@@ -1418,6 +1495,7 @@
 
     if (item.type === 'video') {
       img.hidden = true;
+      img.src = EMPTY_PIXEL;
       vid.hidden = false;
       vCtrl.hidden = false;
       vid.src = item.url;
@@ -1427,10 +1505,16 @@
       vid.play().catch(() => {});
     } else {
       vid.pause();
+      vid.removeAttribute('src');
       vid.hidden = true;
       vCtrl.hidden = true;
       img.hidden = false;
-      img.src = item.url;
+      /* Instant crisp thumbnail first (zero stale frame, zero blank gap), then upgrade smoothly to full-res! */
+      const quickSrc = item.thumbUrl || item.url;
+      img.src = quickSrc;
+      if (!deferFullImage && item.thumbUrl && item.url !== item.thumbUrl) {
+        upgradeViewerToFullRes(item, token);
+      }
     }
 
     renderViewerFilmstrip();
