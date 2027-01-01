@@ -1135,49 +1135,216 @@
   }
 
   /* ========================================================================
-     APPLE iOS 26 FULLSCREEN VIEWER + FILMSTRIP + VIDEO BAR + SLIDE-UP EXIF
+     GOOGLE PHOTOS-STYLE SHARED-ELEMENT HERO TRANSITION (FLIP Open & Return)
      ======================================================================== */
+  let heroAnimTimer = 0;
+  let hiddenHeroTile = null;
+
+  function findVisibleTile(itemId) {
+    if (!itemId) return null;
+    const selector = `.media-tile[data-item-id="${CSS.escape(itemId)}"]`;
+    const candidates = [...document.querySelectorAll(selector)];
+    for (const tile of candidates) {
+      const r = tile.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+        return { tile, rect: r };
+      }
+    }
+    return null;
+  }
+
+  function computeContainedRect(stageRect, aspect) {
+    const safeAspect = aspect > 0 && Number.isFinite(aspect) ? aspect : 1;
+    const sw = Math.max(1, stageRect.width);
+    const sh = Math.max(1, stageRect.height);
+    let w = sw;
+    let h = sw / safeAspect;
+    if (h > sh) {
+      h = sh;
+      w = sh * safeAspect;
+    }
+    return {
+      left: stageRect.left + (sw - w) / 2,
+      top: stageRect.top + (sh - h) / 2,
+      width: w,
+      height: h
+    };
+  }
+
+  function cleanupHeroFlight() {
+    clearTimeout(heroAnimTimer);
+    const layer = $('heroFlightLayer');
+    if (layer) {
+      layer.hidden = true;
+      layer.style.transition = '';
+      layer.style.transform = '';
+      layer.style.opacity = '';
+    }
+    if (hiddenHeroTile) {
+      hiddenHeroTile.style.visibility = '';
+      hiddenHeroTile = null;
+    }
+  }
+
   function openViewer(list, index) {
     if (!list || !list.length) return;
+    cleanupHeroFlight();
     state.viewerList = list;
     state.viewerIndex = Math.max(0, Math.min(list.length - 1, index));
+    const item = state.viewerList[state.viewerIndex];
+
+    /* 1. Measure the exact source grid tile BEFORE opening the viewer */
+    const found = findVisibleTile(item.id);
+    const srcRect = found ? found.rect : null;
+    const srcImgEl = found ? found.tile.querySelector('img') : null;
+    const naturalAspect =
+      item.width && item.height
+        ? item.width / item.height
+        : srcImgEl && srcImgEl.naturalWidth && srcImgEl.naturalHeight
+        ? srcImgEl.naturalWidth / srcImgEl.naturalHeight
+        : 1;
+
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
     const modal = $('viewerModal');
-    modal.classList.remove('is-closing');
-    modal.style.opacity = '';
     const canvas = modal.querySelector('.ios-viewer-canvas');
+    modal.classList.remove('is-closing');
     if (canvas) {
       canvas.classList.remove('is-dragging');
       canvas.style.transform = '';
     }
-    modal.hidden = false;
-    updateBodyScrollLock();
-    renderViewerItem();
+
+    const heroSrc = item.thumbUrl || (item.type === 'image' ? item.url : '');
+    const layer = $('heroFlightLayer');
+    const heroImg = $('heroFlightImg');
+
+    if (srcRect && heroSrc && layer && heroImg) {
+      /* Prepare viewer invisibly behind the Hero flight so we can read exact stage geometry */
+      modal.style.setProperty('--viewer-bg-alpha', '0');
+      modal.classList.add('is-hero-flying', 'is-chrome-hidden');
+      modal.hidden = false;
+      updateBodyScrollLock();
+      renderViewerItem();
+
+      const stageRect = $('viewerStage').getBoundingClientRect();
+      const dstRect = computeContainedRect(stageRect, naturalAspect);
+
+      hiddenHeroTile = found.tile;
+      hiddenHeroTile.style.visibility = 'hidden';
+
+      heroImg.src = heroSrc;
+      layer.style.transition = 'none';
+      layer.style.left = `${dstRect.left}px`;
+      layer.style.top = `${dstRect.top}px`;
+      layer.style.width = `${dstRect.width}px`;
+      layer.style.height = `${dstRect.height}px`;
+      layer.style.borderRadius = '4px';
+      layer.style.opacity = '1';
+
+      /* Inverse FLIP: position pixel-for-pixel over the tapped grid tile */
+      const dx = srcRect.left + srcRect.width / 2 - (dstRect.left + dstRect.width / 2);
+      const dy = srcRect.top + srcRect.height / 2 - (dstRect.top + dstRect.height / 2);
+      const sx = srcRect.width / Math.max(1, dstRect.width);
+      const sy = srcRect.height / Math.max(1, dstRect.height);
+      layer.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+      layer.hidden = false;
+
+      /* Force layout then fly smoothly into fullscreen center! */
+      void layer.offsetWidth;
+      requestAnimationFrame(() => {
+        modal.style.setProperty('--viewer-bg-alpha', '1');
+        modal.classList.remove('is-chrome-hidden');
+        layer.style.transition = 'transform 285ms cubic-bezier(0.2, 0.9, 0.25, 1), border-radius 285ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+        layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+        layer.style.borderRadius = '0px';
+      });
+
+      heroAnimTimer = setTimeout(() => {
+        modal.classList.remove('is-hero-flying');
+        cleanupHeroFlight();
+      }, 295);
+    } else {
+      modal.style.setProperty('--viewer-bg-alpha', '1');
+      modal.classList.remove('is-hero-flying', 'is-chrome-hidden');
+      modal.hidden = false;
+      updateBodyScrollLock();
+      renderViewerItem();
+    }
   }
 
   function closeViewer() {
     const modal = $('viewerModal');
     if (!modal || modal.hidden || modal.classList.contains('is-closing')) return;
+    cleanupHeroFlight();
+
+    const item = state.viewerList[state.viewerIndex];
+    const mediaEl = item?.type === 'video' ? $('viewerVideo') : $('viewerImg');
+    const curRect = mediaEl ? mediaEl.getBoundingClientRect() : null;
+    const target = item ? findVisibleTile(item.id) : null;
+    const heroSrc = item ? (item.thumbUrl || (item.type === 'image' ? item.url : '')) : '';
+    const layer = $('heroFlightLayer');
+    const heroImg = $('heroFlightImg');
+
     const vid = $('viewerVideo');
-    if (vid) {
-      vid.pause();
-      vid.removeAttribute('src');
-    }
+    if (vid) vid.pause();
     $('viewerPopover').hidden = true;
     $('viewerExifSheet').hidden = true;
-    modal.classList.add('is-closing');
-    setTimeout(() => {
+
+    const finishClose = () => {
+      if (vid) vid.removeAttribute('src');
       modal.hidden = true;
-      modal.classList.remove('is-closing');
-      modal.style.opacity = '';
+      modal.classList.remove('is-closing', 'is-hero-flying', 'is-chrome-hidden');
+      modal.style.setProperty('--viewer-bg-alpha', '1');
       const canvas = modal.querySelector('.ios-viewer-canvas');
       if (canvas) {
         canvas.classList.remove('is-dragging');
         canvas.style.transform = '';
       }
+      cleanupHeroFlight();
       updateBodyScrollLock();
-    }, 220);
+    };
+
+    if (target && curRect && curRect.width > 10 && curRect.height > 10 && heroSrc && layer && heroImg) {
+      /* Fly directly from current on-screen position (even mid-swipe!) right back into its exact grid tile! */
+      const dstRect = target.rect;
+      hiddenHeroTile = target.tile;
+      hiddenHeroTile.style.visibility = 'hidden';
+
+      heroImg.src = heroSrc;
+      layer.style.transition = 'none';
+      layer.style.left = `${curRect.left}px`;
+      layer.style.top = `${curRect.top}px`;
+      layer.style.width = `${curRect.width}px`;
+      layer.style.height = `${curRect.height}px`;
+      layer.style.borderRadius = '0px';
+      layer.style.opacity = '1';
+      layer.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      layer.hidden = false;
+
+      modal.classList.add('is-hero-flying', 'is-closing');
+
+      const dx = dstRect.left + dstRect.width / 2 - (curRect.left + curRect.width / 2);
+      const dy = dstRect.top + dstRect.height / 2 - (curRect.top + curRect.height / 2);
+      const sx = dstRect.width / Math.max(1, curRect.width);
+      const sy = dstRect.height / Math.max(1, curRect.height);
+
+      void layer.offsetWidth;
+      requestAnimationFrame(() => {
+        layer.style.transition = 'transform 275ms cubic-bezier(0.2, 0.9, 0.25, 1), border-radius 275ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+        layer.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        layer.style.borderRadius = '4px';
+      });
+
+      heroAnimTimer = setTimeout(finishClose, 285);
+    } else {
+      modal.classList.add('is-closing');
+      const canvas = modal.querySelector('.ios-viewer-canvas');
+      if (canvas) {
+        canvas.classList.remove('is-dragging');
+        canvas.style.transform = 'translate3d(0, 52px, 0) scale(0.88)';
+      }
+      heroAnimTimer = setTimeout(finishClose, 220);
+    }
   }
 
   function renderViewerFilmstrip() {
@@ -1464,10 +1631,13 @@
         canvas.style.transform = `translate3d(${(dx * edgeDamp).toFixed(1)}px, 0, 0)`;
       } else if (axis === 'y') {
         if (dy > 0) {
-          /* Swipe Down: photo follows finger down & scales gently while background fades */
-          const scale = Math.max(0.82, 1 - dy / 1100);
-          canvas.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
-          modal.style.opacity = String(Math.max(0.45, 1 - dy / 520));
+          /* Swipe Down: photo stays solid & follows thumb while grid peeks through behind! */
+          modal.classList.add('is-chrome-hidden');
+          const scale = Math.max(0.76, 1 - dy / 900);
+          const followX = dx * 0.45;
+          canvas.style.transform = `translate3d(${followX.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+          const bgAlpha = Math.max(0.15, 1 - dy / 340);
+          modal.style.setProperty('--viewer-bg-alpha', bgAlpha.toFixed(3));
         } else {
           /* Swipe Up: soft rubber-band lift signaling EXIF metadata sheet */
           canvas.style.transform = `translate3d(0, ${(dy * 0.32).toFixed(1)}px, 0)`;
@@ -1498,15 +1668,18 @@
         }
       } else if (axis === 'y') {
         const vy = Math.abs(dy) / elapsed;
-        if (dy > 85 || (dy > 38 && vy > 0.45)) {
+        if (dy > 80 || (dy > 34 && vy > 0.42)) {
+          /* Seamlessly launches Hero return flight from exact finger release position! */
           closeViewer();
         } else if (dy < -48 || (dy < -24 && vy > 0.45)) {
           canvas.style.transform = 'translate3d(0, 0, 0)';
-          modal.style.opacity = '';
+          modal.style.setProperty('--viewer-bg-alpha', '1');
+          modal.classList.remove('is-chrome-hidden');
           openViewerExifSheet();
         } else {
           canvas.style.transform = 'translate3d(0, 0, 0)';
-          modal.style.opacity = '';
+          modal.style.setProperty('--viewer-bg-alpha', '1');
+          modal.classList.remove('is-chrome-hidden');
         }
       }
       axis = '';

@@ -17,6 +17,7 @@
 :root,
 [data-theme="light"] {
   --bg-page: #ffffff;
+  --viewer-rgb: 255, 255, 255;
   --bg-sheet: #f2f2f7;
   --bg-card: #ffffff;
   --bg-input: rgba(118, 118, 128, 0.12);
@@ -52,6 +53,7 @@
 /* Pure iOS Dark Mode (Pure OLED Black Background, Smoked Translucent Glass) */
 [data-theme="dark"] {
   --bg-page: #000000;
+  --viewer-rgb: 0, 0, 0;
   --bg-sheet: #1c1c1e;
   --bg-card: #2c2c2e;
   --bg-input: rgba(118, 118, 128, 0.24);
@@ -1421,35 +1423,59 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: var(--bg-page);
+  background-color: rgba(var(--viewer-rgb), var(--viewer-bg-alpha, 1));
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   overscroll-behavior: none;
-  will-change: opacity, transform;
-  transition: opacity 0.22s var(--ease-ios), background-color 0.2s ease;
-  animation: viewerOpen 0.26s var(--ease-ios);
+  will-change: opacity, background-color;
+  transition: background-color 0.24s var(--ease-ios), opacity 0.22s var(--ease-ios);
 }
 
-.ios-viewer.is-closing {
+.ios-viewer.is-hero-flying .ios-viewer-canvas {
+  visibility: hidden;
+}
+
+.ios-viewer.is-chrome-hidden .ios-viewer-top,
+.ios-viewer.is-chrome-hidden .ios-viewer-footer,
+.ios-viewer.is-chrome-hidden .ios-viewer-badge-row {
   opacity: 0;
   pointer-events: none;
 }
 
-.ios-viewer.is-closing .ios-viewer-canvas {
-  transform: scale(0.9) translate3d(0, 36px, 0);
-  transition: transform 0.22s var(--ease-ios);
+.ios-viewer-top,
+.ios-viewer-footer,
+.ios-viewer-badge-row {
+  transition: opacity 0.2s var(--ease-ios);
 }
 
-@keyframes viewerOpen {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+.ios-viewer.is-closing {
+  background-color: rgba(var(--viewer-rgb), 0) !important;
+  pointer-events: none;
+}
+
+.ios-viewer.is-closing .ios-viewer-top,
+.ios-viewer.is-closing .ios-viewer-footer,
+.ios-viewer.is-closing .ios-viewer-badge-row {
+  opacity: 0 !important;
+}
+
+/* Shared-Element Hero Flight Layer (Google Photos / iOS Photos FLIP Transition) */
+.ios-hero-flight {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  overflow: hidden;
+  will-change: transform, border-radius, opacity;
+  transform-origin: center center;
+  backface-visibility: hidden;
+}
+
+.ios-hero-flight img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .ios-viewer-top {
